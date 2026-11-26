@@ -4,7 +4,7 @@ CARLA 0.9.16 ile otonom sürüş denemeleri.
 
 ## Gereksinimler
 - CARLA 0.9.16 sunucusu (CarlaUE4.exe)
-- **Python 3.10, 3.11 veya 3.12** — `carla==0.9.16` paketi yalnızca bu sürümler için var (3.13+ çalışmaz)
+- **Python 3.12** — `carla==0.9.16` paketi yalnızca bu sürüm için var (3.13+ çalışmaz)
 
 ## Kurulum (Windows)
 ```powershell
