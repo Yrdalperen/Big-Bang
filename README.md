@@ -18,4 +18,4 @@ pip install -r requirements.txt
 2. `python main.py`
 
 ## Dökümantasyon
-- [Project Overview](docs/PROJECT_OVERVIEW.md)
+- [Project Overview](docs/Project_Overview.md)
