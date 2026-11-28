@@ -16,3 +16,6 @@ pip install -r requirements.txt
 ## Çalıştırma
 1. `CarlaUE4.exe`'yi başlat, harita yüklenene kadar bekle.
 2. `python main.py`
+
+## Dökümantasyon
+- [Project Overview](docs/PROJECT_OVERVIEW.md)
