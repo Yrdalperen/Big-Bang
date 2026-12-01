@@ -1,0 +1,140 @@
+"""
+Faz 1 - Adım 1: Veri toplama (şimdilik sadece görüntü)
+
+Ne yapar?
+  1) Haritayı yükler (varsayılan Town15), simülasyonu senkron moda alır.
+  2) Bir aracı "hero" olarak oluşturur ve otomatik pilota bağlar.
+  3) Araca ön kamera takar; her N adımda bir görüntüyü kaydeder.
+  4) Bitince (ya da hata/Ctrl+C olursa) CARLA'yı eski hâline döndürür.
+
+Çıktı: data/raw/<harita>_<tarih_saat>/rgb/<kare_no>.png
+
+Kullanım:
+  .\run collect                        # Town15, 100 görüntü
+  .\run collect --frames 20            # hızlı deneme
+  .\run collect --map Town07 --every 5 # Town07, 5 adımda bir kayıt
+"""
+import argparse
+import queue
+import random
+from datetime import datetime
+from pathlib import Path
+
+import carla
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="CARLA veri toplama (Faz 1)")
+    parser.add_argument("--host", default="localhost")
+    parser.add_argument("--port", type=int, default=2000)
+    parser.add_argument("--map", default="Town15")
+    parser.add_argument("--frames", type=int, default=100,
+                        help="Kaydedilecek görüntü sayısı")
+    parser.add_argument("--every", type=int, default=10,
+                        help="Kaç simülasyon adımında bir kayıt yapılsın (10 adım = 0.5 sn)")
+    parser.add_argument("--seed", type=int, default=42,
+                        help="Rastgelelik tohumu: aynı tohum = aynı başlangıç noktası")
+    parser.add_argument("--spawn", type=int, default=None,
+                        help="Başlangıç noktası numarası (numaralar için: .\\run map --map Town15)")
+    args = parser.parse_args(argv)
+    random.seed(args.seed)
+    client = carla.Client(args.host, args.port)
+    client.set_timeout(60.0)
+
+    # Her zaman temiz yükle: önceki çizimler (map_viewer) ve
+    # yarıda kalmış araçlar görüntüye girmesin. ~1 dk sürebilir.
+    print(f"{args.map} temiz olarak yükleniyor...")
+    world = client.load_world(args.map)
+
+    original_settings = world.get_settings()   # çıkışta geri yüklemek için
+    tm = client.get_trafficmanager(8000)
+    actors = []                                # oluşturduğumuz her şey (sonda silinecek)
+
+    try:
+        # --- Senkron mod: dünya sadece world.tick() deyince 0.05 sn ilerler ---
+        settings = world.get_settings()
+        settings.synchronous_mode = True
+        settings.fixed_delta_seconds = 0.05
+        world.apply_settings(settings)
+        tm.set_synchronous_mode(True)
+        tm.set_random_device_seed(args.seed)
+
+        # --- Araç: "hero" etiketiyle, boş bir başlangıç noktasında ---
+        bp_lib = world.get_blueprint_library()
+        vehicle_bp = bp_lib.find("vehicle.tesla.model3")
+        vehicle_bp.set_attribute("role_name", "hero")
+
+        spawn_points = world.get_map().get_spawn_points()
+        if args.spawn is not None:
+            # Kullanıcının seçtiği nokta
+            vehicle = world.try_spawn_actor(vehicle_bp, spawn_points[args.spawn])
+            if vehicle is None:
+                raise RuntimeError(f"{args.spawn} numaralı başlangıç noktası dolu")
+        else:
+            # Rastgele boş bir nokta
+            random.shuffle(spawn_points)
+            vehicle = None
+            for sp in spawn_points:
+                vehicle = world.try_spawn_actor(vehicle_bp, sp)   # dolu noktada None döner
+                if vehicle is not None:
+                    break
+            if vehicle is None:
+                raise RuntimeError("Araç için boş başlangıç noktası bulunamadı")
+        actors.append(vehicle)
+        vehicle.set_autopilot(True, tm.get_port())
+
+        # --- Ön kamera ---
+        cam_bp = bp_lib.find("sensor.camera.rgb")
+        cam_bp.set_attribute("image_size_x", "1280")
+        cam_bp.set_attribute("image_size_y", "720")
+        cam_bp.set_attribute("fov", "90")
+        camera = world.spawn_actor(cam_bp,
+                                   carla.Transform(carla.Location(x=1.5, z=2.4)),
+                                   attach_to=vehicle)
+        actors.append(camera)
+        images = queue.Queue()
+        camera.listen(images.put)
+
+        # --- Çıktı klasörü: her çalıştırma ayrı bir oturum ---
+        session = f"{args.map}_{datetime.now():%Y%m%d_%H%M%S}"
+        out_dir = Path("data/raw") / session / "rgb"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Kayıt klasörü: {out_dir}")
+
+        spectator = world.get_spectator()
+        saved, step = 0, 0
+        while saved < args.frames:
+            world.tick()                        # dünyayı 0.05 sn ilerlet
+            image = images.get(timeout=5.0)     # bu adımın kamera karesi
+            step += 1
+
+            # CARLA penceresinde kameranın gördüğünü izleyebilmek için
+            spectator.set_transform(camera.get_transform())
+
+            if step % args.every != 0:
+                continue
+            # Araç duruyorsa (ışık, başlangıç) aynı görüntüyü tekrar kaydetme
+            v = vehicle.get_velocity()
+            speed = (v.x**2 + v.y**2 + v.z**2) ** 0.5   # m/s
+            if speed < 1.0:
+                continue
+            image.save_to_disk(str(out_dir / f"{image.frame:06d}.png"))
+            saved += 1
+            print(f"\r{saved}/{args.frames} görüntü kaydedildi", end="")
+
+        print(f"\nBitti: {saved} görüntü -> {out_dir}")
+
+    finally:
+        # Program NASIL biterse bitsin burası çalışır.
+        # Senkron modda bırakırsak CARLA donar, o yüzden önce ayarları geri al.
+        tm.set_synchronous_mode(False)
+        world.apply_settings(original_settings)
+        for actor in reversed(actors):          # önce kamera, sonra araç
+            if isinstance(actor, carla.Sensor):
+                actor.stop()
+            actor.destroy()
+        print("Temizlendi: CARLA eski ayarlarına döndü.")
+
+
+if __name__ == "__main__":
+    main()
