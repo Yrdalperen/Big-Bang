@@ -31,6 +31,8 @@ Trafik levhaları belirli renk standartlarına sahip olduğundan renk bilgisi, l
 - Beyaz: Arka plan ve bilgilendirme alanları
 - Siyah: Yazılar, rakamlar ve semboller
 
+Projenin sınıflarında kırmızı (Dur, Yol Ver, Kasis), mavi (Yaya geçidi) ve beyaz zemin üzerinde siyah yazı (30) kullanılmaktadır. Sarı renkli bir sınıf bulunmamaktadır.
+
 ### 2.1. Renk Histogramı (Color Histogram)
 
 Renk histogramı, görüntü içerisindeki renk değerlerinin bulunma sıklığını temsil eden bir yöntemdir.
@@ -265,6 +267,8 @@ Başlıca türleri:
 
 Hough Circle Transform özellikle dairesel trafik levhalarının belirlenmesinde kullanılabilir.
 
+> **Proje notu:** Projenin sınıflarında dairesel levha bulunmadığından (sekizgen, ters üçgen, dikdörtgen, kare, üçgen) Hough Circle Transform öncelikli değildir. Hough Line Transform, üçgen ve dikdörtgen levhaların kenarlarını doğrulamak için yardımcı olarak kullanılabilir.
+
 Daire denklemi:
 
 $$
@@ -299,13 +303,9 @@ Nesnelerin kenarlarını, dış sınırlarını ve iç yapılarını temsil etme
 
 Trafik levhalarında özellikle aynı renk ve geometrik şekle sahip ancak farklı semboller içeren levhaların ayırt edilmesinde kullanılabilir.
 
-Örneğin:
+Projede bunun en önemli örneği **30** levhasıdır. CARLA'daki 30 levhası beyaz zemin üzerinde siyah "SPEED LIMIT 30" yazısı bulunan dikey bir dikdörtgendir (bkz. [Dataset_Classes.md](Dataset_Classes.md)). Haritalarda bu levhaya renk ve dış şekil olarak benzeyen başka beyaz dikdörtgen tabelalar da bulunur ve bunlar **0 - Levha değil** sınıfına girer.
 
-- 30 km/s hız sınırı
-- 50 km/s hız sınırı
-- 80 km/s hız sınırı
-
-Bu levhaların renkleri ve dış şekilleri benzer olmasına rağmen iç rakamlarının oluşturduğu gradyan dağılımları farklıdır.
+Renk histogramı ve geometrik özellikler bu tabelaları birbirinden ayıramaz. Ancak levhanın içindeki yazı ve rakamların oluşturduğu gradyan dağılımı farklıdır. HOG bu farkı yakalayarak 30 levhasının diğer beyaz tabelalardan ayrılmasını sağlar.
 
 ### 4.1. Çalışma Prensibi
 
@@ -674,6 +674,8 @@ gibi sayısal özellikler hesaplanabilir.
 
 ## 11. CNN Tabanlı Özellik Çıkarımı
 
+> **Proje notu:** CNN gibi derin öğrenme yöntemleri bu projenin **kapsamı dışındadır** (bkz. [Project_Overview.md](Project_Overview.md), Bölüm 7). Bu bölüm yalnızca geleneksel yöntemlerle karşılaştırma yapabilmek amacıyla bilgi olarak yer almaktadır.
+
 CNN (Convolutional Neural Network), görüntülerden otomatik olarak özellik öğrenebilen bir derin öğrenme mimarisidir.
 
 Geleneksel özellik çıkarım yöntemlerinden farklı olarak kullanılacak özellikler manuel olarak belirlenmek yerine eğitim sırasında öğrenilir.
@@ -750,7 +752,7 @@ Bu yöntemlerin seçilme gerekçeleri:
 
 Bu özelliklerin birlikte kullanılmasıyla trafik levhalarının farklı ayırt edici özelliklerinin tek bir özellik vektöründe temsil edilmesi amaçlanmaktadır.
 
-LBP, SIFT, SURF, ORB, Gabor ve CNN tabanlı yöntemler alternatif veya karşılaştırmalı yöntemler olarak değerlendirilebilir.
+LBP, SIFT, SURF, ORB ve Gabor yöntemleri alternatif veya karşılaştırmalı yöntemler olarak değerlendirilebilir. CNN tabanlı yöntemler proje kapsamı dışında olduğundan yalnızca literatür bilgisi olarak ele alınmıştır.
 
 ### 13.1. Özellik Birleştirme (Feature Fusion)
 
@@ -801,6 +803,27 @@ Burada:
 - $\sigma$: Eğitim verisinin standart sapması
 
 Normalizasyon parametreleri yalnızca eğitim verisi üzerinden hesaplanmalı ve aynı parametreler doğrulama ve test verilerine uygulanmalıdır.
+
+### 13.3. Proje Sınıflarına Uygulanması
+
+Projede tanınacak sınıflar [Dataset_Classes.md](Dataset_Classes.md) dosyasında belirlenmiştir. Seçilen üç özellik türünün bu sınıfları nasıl ayırdığı aşağıda özetlenmiştir:
+
+| ID | Sınıf | Renk (HSV histogramı) | Şekil (geometrik özellikler) | İç desen (HOG) |
+|---|---|---|---|---|
+| 0 | Levha değil | Değişken | Değişken | Değişken |
+| 1 | Dur | Kırmızı | Sekizgen (8 köşe) | "STOP" yazısı |
+| 2 | Yol Ver | Kırmızı / beyaz | Ters üçgen (3 köşe) | Kırmızı çerçeve içinde beyaz alan |
+| 3 | 30 | Beyaz zemin, siyah yazı | Dikey dikdörtgen (4 köşe, en-boy oranı < 1) | "SPEED LIMIT 30" yazısı |
+| 4 | Yaya geçidi | Mavi | Kare (4 köşe, en-boy oranı ≈ 1) | Yaya sembolü |
+| 5 | Kasis | Kırmızı çerçeve | Üçgen (3 köşe) | Kasis sembolü |
+
+Bu tabloya göre:
+
+- **Renk**, kırmızı sınıfları (Dur, Yol Ver, Kasis) mavi Yaya geçidinden ve beyaz 30 levhasından ayırır.
+- **Şekil**, aynı renkteki kırmızı sınıfları birbirinden ayırır: sekizgen Dur, üçgen Yol Ver ve Kasis.
+- **Yol Ver ile Kasis** ikisi de kırmızı çerçeveli üçgendir. Bu iki sınıfı ayırmak için üçgenin yönü (ters / düz) ve HOG ile yakalanan iç sembol kullanılır.
+- **30 levhası** renk ve şekil olarak diğer beyaz dikdörtgen tabelalara benzediğinden, ayırt edici bilgi büyük ölçüde HOG'dan gelir. Bu nedenle 30, ayrılması en zor sınıftır.
+- **0 - Levha değil** sınıfı, tespit aşamasında levha sanılan ama hedef sınıflardan biri olmayan bölgeleri (park tabelası, trafik ışığı uyarısı, yanlış adaylar) kapsar. Üç özelliğin birlikte kullanılması bu yanlış adayların reddedilmesine de yardımcı olur.
 
 ---
 
