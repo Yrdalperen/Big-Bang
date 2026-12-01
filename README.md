@@ -23,6 +23,7 @@ pip install -r requirements.txt
 
 
 ## Dökümantasyon
+- [Project Onboarding](docs/Onboarding.md)
 - [Project Overview](docs/Project_Overview.md)
 - [Project Structure](docs/Project_Structure.md)
 - [Dataset Classes](docs/Dataset_Classes.md)
