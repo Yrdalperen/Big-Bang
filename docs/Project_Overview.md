@@ -52,47 +52,9 @@ Geliştirilecek sistem aşağıdaki aşamalardan oluşacaktır:
 - ROI (İlgi Bölgesi) Çıkarımı
 
 ### Özellik Çıkarımı
-
-Özellik çıkarımı, tespit edilen levha bölgesini (ROI) sınıflandırıcının kullanabileceği sabit boyutlu sayısal bir vektöre dönüştürür. Projede levhanın üç farklı ayırt edici yönünü temsil eden üç yöntem birlikte kullanılacaktır:
-
-| Yöntem | Neyi temsil eder | Proje sınıflarında ne işe yarar |
-|---|---|---|
-| **HSV renk histogramı** | Renk dağılımı (ışıktan daha az etkilenmesi için HSV uzayında) | Kırmızı levhaları (Dur, Yol Ver, Kasis) mavi Yaya geçidinden ve beyaz 30 levhasından ayırır |
-| **Geometrik özellikler** | Dış şekil: alan, çevre, köşe sayısı, en-boy oranı, dairesellik, doluluk (extent), dışbükeylik (solidity) | Aynı renkteki levhaları şekilden ayırır: sekizgen Dur, ters üçgen Yol Ver, üçgen Kasis |
-| **HOG** | Kenar ve gradyan yönlerinin dağılımı, yani iç sembol ve yazılar | 30 levhasını içindeki "SPEED LIMIT 30" yazısıyla diğer beyaz dikdörtgen tabelalardan ayırır (en zor sınıf) |
-
-**Özellik birleştirme (feature fusion):** Üç vektör uç uca eklenerek tek vektör oluşturulur: $F = [F_{HOG}, F_{HSV}, F_{Geo}]$. Örnek parametrelerle (64×64 görüntü, 8×8 hücre, 2×2 blok, 9 yön kutusu; HSV için H:16, S:8, V:8 kutu) boyutlar şöyledir. Kesin değerler uygulama aşamasında belirlenecektir.
-
-| Özellik | Boyut |
-|---|---:|
-| HOG | 1764 |
-| HSV histogramı | 32 |
-| Geometrik özellikler | 7 |
-| **Toplam** | **1803** |
-
-**Normalizasyon:** Özelliklerin değer aralıkları farklı olduğundan (özellikle SVM ve KNN için) standartlaştırma uygulanacaktır: $z = (x - \mu) / \sigma$. Ortalama ve standart sapma **yalnızca eğitim verisinden** hesaplanır, aynı değerler test verisine uygulanır.
-
-**Deney planı:** Her özelliğin katkısını ölçmek için 7 özellik kombinasyonu × 3 sınıflandırıcı (SVM, Random Forest, KNN) = 21 kombinasyon aynı eğitim/test bölümleriyle karşılaştırılacaktır.
-
-| Deney | Özellikler |
-|---|---|
-| 1 / 2 / 3 | HOG / HSV / Geometrik (tek başına) |
-| 4 / 5 / 6 | HOG+HSV / HOG+Geometrik / HSV+Geometrik |
-| 7 | HOG + HSV + Geometrik |
-
-**Değerlendirilen diğer yöntemler:**
-
-| Yöntem | Tür | Maliyet | Projedeki yeri |
-|---|---|---|---|
-| Hu momentleri | Şekil (7 değer, ölçek/dönme değişmez) | Düşük | Geometrik özelliklere eklenebilecek alternatif |
-| Hough dönüşümü | Daire/doğru tespiti | Orta | Sınıflarımızda dairesel levha olmadığından öncelikli değil |
-| LBP | Yerel doku | Düşük | Karşılaştırma için aday |
-| Gabor filtreleri | Yönlü doku | Orta-Yüksek | Karşılaştırma için aday |
-| Canny / Sobel kenar özellikleri | Kenar yoğunluğu, kenar yönü | Düşük | Tespit aşamasında zaten kullanılıyor; özellik olarak HOG kapsıyor |
-| SIFT / SURF / ORB | Anahtar noktalar | Yüksek / Orta / Düşük | Değişken sayıda tanımlayıcı ürettikleri için SVM/RF/KNN ile ancak Bag of Visual Words ile kullanılabilir |
-| CNN tabanlı özellikler | Öğrenilen özellikler | Modele bağlı | **Kapsam dışı** (bkz. Bölüm 7); yalnızca karşılaştırma bilgisi olarak incelendi |
-
-Uygulama için OpenCV ve NumPy'a ek olarak scikit-image (HOG, LBP), scikit-learn (normalizasyon, sınıflandırma, metrikler) ve pandas (sonuç tabloları) gerekecektir.
+- HOG (Histogram of Oriented Gradients)
+- Renk Histogramları
+- Geometrik Özellikler
 
 ### Makine Öğrenmesi Algoritmaları
 

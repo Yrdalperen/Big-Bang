@@ -1,0 +1,925 @@
+# Trafik Levhalarında Özellik Çıkarımı (Feature Extraction)
+
+## 1. Amaç ve Kapsam
+
+Özellik çıkarımı (Feature Extraction), bir görüntünün sınıflandırılmasında kullanılabilecek ayırt edici bilgilerin sayısal bir özellik vektörüne dönüştürülmesi işlemidir.
+
+Trafik levhalarının tanınmasında görüntünün tamamını doğrudan makine öğrenmesi algoritmasına vermek yerine renk, şekil, kenar, doku ve sembol gibi ayırt edici özelliklerden yararlanılabilir.
+
+Trafik levhalarında kullanılabilecek temel özellikler şunlardır:
+
+- Renk özellikleri
+- Geometrik şekil özellikleri
+- Kenar ve gradyan özellikleri
+- Doku özellikleri
+- Yerel anahtar noktalar
+- Sembol ve karakter özellikleri
+
+Bu dokümanın amacı, trafik levhalarında kullanılabilecek özellik çıkarım yöntemlerini incelemek, çalışma prensiplerini açıklamak ve proje kapsamında kullanılabilecek yöntemleri değerlendirmektir.
+
+---
+
+## 2. Renk Tabanlı Özellik Çıkarımı
+
+Trafik levhaları belirli renk standartlarına sahip olduğundan renk bilgisi, levhaların tespit edilmesinde ve sınıflandırılmasında önemli bir özelliktir.
+
+Örneğin:
+
+- Kırmızı: Yasaklama ve tehlike levhaları
+- Mavi: Mecburiyet ve bilgilendirme levhaları
+- Sarı: Öncelik ve bazı uyarı levhaları
+- Beyaz: Arka plan ve bilgilendirme alanları
+- Siyah: Yazılar, rakamlar ve semboller
+
+### 2.1. Renk Histogramı (Color Histogram)
+
+Renk histogramı, görüntü içerisindeki renk değerlerinin bulunma sıklığını temsil eden bir yöntemdir.
+
+Görüntüdeki pikseller renk aralıklarına ayrılır ve her aralıkta bulunan piksel sayısı hesaplanır. Elde edilen histogram normalize edilerek özellik vektörüne dönüştürülür.
+
+Normalize edilmiş histogram:
+
+$$
+h_i = \frac{n_i}{N}
+$$
+
+Burada:
+
+- $h_i$: Normalize edilmiş histogram değeri
+- $n_i$: İlgili renk aralığındaki piksel sayısı
+- $N$: Toplam piksel sayısı
+
+Örnek bir trafik levhasının renk dağılımı:
+
+| Renk | Piksel oranı |
+|---|---:|
+| Kırmızı | %40 |
+| Beyaz | %45 |
+| Siyah | %10 |
+| Diğer | %5 |
+
+Örnek özellik vektörü:
+
+`[0.40, 0.45, 0.10, 0.05]`
+
+Bu değerler temsili olup deneysel sonuç değildir.
+
+#### Avantajları
+
+- Hesaplama maliyeti düşüktür.
+- Uygulanması kolaydır.
+- Trafik levhalarının renk gruplarına ayrılmasını sağlar.
+- Normalize edildiğinde piksel sayısındaki değişimlerin etkisi azalır.
+
+#### Dezavantajları
+
+- Renklerin görüntü içerisindeki konumunu doğrudan temsil etmez.
+- Aydınlatma koşullarından etkilenebilir.
+- Aynı renge sahip farklı levhaları tek başına ayırt edemez.
+
+### 2.2. HSV Renk Uzayı
+
+HSV (Hue, Saturation, Value), renk bilgisini üç farklı bileşen üzerinden temsil eden bir renk uzayıdır.
+
+- Hue (H): Renk tonu
+- Saturation (S): Renk doygunluğu
+- Value (V): Parlaklık
+
+RGB görüntünün HSV renk uzayına dönüştürülmesi, renk ve parlaklık bilgilerinin ayrı ayrı değerlendirilmesini sağlar.
+
+HSV renk uzayı kullanılarak:
+
+1. Görüntü HSV formatına dönüştürülür.
+2. İlgili renk aralıkları belirlenir.
+3. Renk maskeleri oluşturulur.
+4. Renk histogramları veya renklerin piksel oranları hesaplanır.
+5. Elde edilen değerler özellik vektörüne dönüştürülür.
+
+HSV dönüşümü tek başına bir özellik çıkarım yöntemi değildir. Histogram ve renk oranı gibi özelliklerin hesaplanmasında kullanılan bir görüntü temsil biçimidir.
+
+#### Trafik Levhalarında Kullanımı
+
+Kırmızı, mavi ve sarı renklerin tespit edilmesinde kullanılabilir. CARLA simülasyonunda farklı hava ve aydınlatma koşullarında elde edilen görüntüler üzerinde renk tabanlı özelliklerin dayanıklılığı değerlendirilebilir.
+
+#### Avantajları
+
+- Renk ve parlaklık bilgilerini ayrı temsil eder.
+- Renk tabanlı maskeleme işlemlerini kolaylaştırır.
+- RGB renk uzayına göre bazı aydınlatma değişimlerine karşı daha kullanışlıdır.
+
+#### Dezavantajları
+
+- Yoğun gölge, sis ve düşük ışık koşullarından etkilenebilir.
+- Renk eşiklerinin doğru belirlenmesi gerekir.
+- Düşük doygunluklu bölgelerde renk tonu güvenilir olmayabilir.
+
+---
+
+## 3. Geometrik Özellik Çıkarımı
+
+Trafik levhalarının standart geometrik şekillere sahip olması, şekil tabanlı özellik çıkarımını önemli hale getirmektedir.
+
+Temel trafik levhası şekilleri:
+
+- Daire
+- Üçgen
+- Kare
+- Dikdörtgen
+- Sekizgen
+- Eşkenar dörtgen
+
+Geometrik özellikler, levhaların genel şekillerine göre birbirinden ayrılmasını sağlar.
+
+### 3.1. Kontur Analizi (Contour Analysis)
+
+Kontur analizi, görüntü içerisindeki nesnelerin sınırlarının belirlenmesi ve bu sınırlar üzerinden geometrik özelliklerin hesaplanması işlemidir.
+
+Kontur analizi ile çıkarılabilecek özellikler:
+
+- Alan (Area)
+- Çevre uzunluğu (Perimeter)
+- Köşe sayısı
+- En-boy oranı (Aspect Ratio)
+- Dairesellik (Circularity)
+- Doluluk oranı (Extent)
+- Dışbükey alan oranı (Solidity)
+
+#### Alan
+
+Konturun çevrelediği bölgenin büyüklüğünü ifade eder.
+
+#### Çevre Uzunluğu
+
+Konturun toplam sınır uzunluğunu ifade eder.
+
+#### En-Boy Oranı
+
+Nesnenin genişliğinin yüksekliğine oranıdır.
+
+$$
+AR = \frac{w}{h}
+$$
+
+Burada:
+
+- $w$: Nesnenin genişliği
+- $h$: Nesnenin yüksekliği
+
+#### Dairesellik
+
+Bir nesnenin daire şekline ne kadar yakın olduğunu ifade eder.
+
+$$
+C = \frac{4\pi A}{P^2}
+$$
+
+Burada:
+
+- $C$: Dairesellik değeri
+- $A$: Kontur alanı
+- $P$: Kontur çevre uzunluğu
+
+İdeal bir dairenin dairesellik değeri 1'dir.
+
+#### Doluluk Oranı (Extent)
+
+Kontur alanının nesneyi çevreleyen sınırlayıcı dikdörtgenin alanına oranıdır.
+
+$$
+E = \frac{A}{w \times h}
+$$
+
+#### Solidity
+
+Kontur alanının dışbükey zarf (Convex Hull) alanına oranıdır.
+
+$$
+S = \frac{A}{A_{hull}}
+$$
+
+#### Köşe Sayısı
+
+Kontur, çokgen yaklaşımı kullanılarak sadeleştirilebilir. Elde edilen köşe sayısı levhanın geometrik şeklinin belirlenmesinde kullanılabilir.
+
+| Levha şekli | İdeal köşe sayısı |
+|---|---:|
+| Üçgen | 3 |
+| Kare | 4 |
+| Dikdörtgen | 4 |
+| Sekizgen | 8 |
+
+Görüntü çözünürlüğü, perspektif ve kontur yaklaşım parametreleri nedeniyle gerçek görüntülerde farklı sonuçlar elde edilebilir.
+
+#### Avantajları
+
+- Hesaplama maliyeti düşüktür.
+- Standart geometrik şekillerin ayırt edilmesini sağlar.
+- Sayısal özellik vektörü oluşturmak için uygundur.
+
+#### Dezavantajları
+
+- Perspektif değişimlerinden etkilenebilir.
+- Eksik veya hatalı konturlar yanlış özellikler üretebilir.
+- Aynı geometrik şekle sahip levhaları tek başına ayırt edemez.
+
+### 3.2. Hu Moments (Hu Momentleri)
+
+Hu Moments, nesnelerin geometrik şekillerini temsil etmek amacıyla kullanılan yedi adet moment tabanlı özelliktir.
+
+Normalize edilmiş merkezi momentler kullanılarak hesaplanır.
+
+Hu momentleri ideal koşullarda:
+
+- Öteleme
+- Ölçekleme
+- Döndürme
+
+değişimlerine karşı değişmezlik sağlar.
+
+Yedi boyutlu özellik vektörü:
+
+`[Hu1, Hu2, Hu3, Hu4, Hu5, Hu6, Hu7]`
+
+Trafik levhalarının farklı boyutlarda ve yönlerde görüntülenmesi durumunda geometrik şekillerinin temsil edilmesinde kullanılabilir.
+
+#### Avantajları
+
+- Düşük boyutlu özellik vektörü oluşturur.
+- Geometrik şekil bilgisini temsil eder.
+- Ölçekleme ve döndürme değişimlerine karşı dayanıklıdır.
+
+#### Dezavantajları
+
+- Gürültüden ve hatalı segmentasyondan etkilenebilir.
+- Perspektif değişimlerine karşı tamamen değişmez değildir.
+- Levhanın iç sembollerini ayırt etmekte yetersiz kalabilir.
+
+### 3.3. Hough Transform (Hough Dönüşümü)
+
+Hough dönüşümü, görüntü içerisindeki belirli geometrik yapıların tespit edilmesinde kullanılan bir yöntemdir.
+
+Başlıca türleri:
+
+- Hough Line Transform: Doğruların tespit edilmesi
+- Hough Circle Transform: Dairelerin tespit edilmesi
+
+Hough Circle Transform özellikle dairesel trafik levhalarının belirlenmesinde kullanılabilir.
+
+Daire denklemi:
+
+$$
+(x-a)^2+(y-b)^2=r^2
+$$
+
+Burada:
+
+- $(a,b)$: Dairenin merkez koordinatları
+- $r$: Dairenin yarıçapı
+
+Tespit edilen geometrik yapıların yarıçap, merkez ve doğrultu gibi bilgileri özellik olarak kullanılabilir.
+
+#### Avantajları
+
+- Belirli geometrik şekillerin tespitinde etkilidir.
+- Kısmen eksik kenarlarda da sonuç verebilir.
+
+#### Dezavantajları
+
+- Parametre seçimine duyarlıdır.
+- Perspektif nedeniyle elips biçiminde görünen dairesel levhalarda performansı düşebilir.
+- Hesaplama maliyeti parametre uzayına bağlı olarak artabilir.
+
+---
+
+## 4. HOG (Histogram of Oriented Gradients)
+
+HOG, görüntü içerisindeki gradyan yönlerinin ve büyüklüklerinin dağılımını analiz eden bir özellik çıkarım yöntemidir.
+
+Nesnelerin kenarlarını, dış sınırlarını ve iç yapılarını temsil etmek amacıyla kullanılır.
+
+Trafik levhalarında özellikle aynı renk ve geometrik şekle sahip ancak farklı semboller içeren levhaların ayırt edilmesinde kullanılabilir.
+
+Örneğin:
+
+- 30 km/s hız sınırı
+- 50 km/s hız sınırı
+- 80 km/s hız sınırı
+
+Bu levhaların renkleri ve dış şekilleri benzer olmasına rağmen iç rakamlarının oluşturduğu gradyan dağılımları farklıdır.
+
+### 4.1. Çalışma Prensibi
+
+HOG algoritmasının temel aşamaları:
+
+1. Görüntünün sabit bir boyuta getirilmesi
+2. Görüntünün gri seviyeye dönüştürülmesi
+3. Yatay ve dikey gradyanların hesaplanması
+4. Gradyan büyüklüğü ve yönünün hesaplanması
+5. Görüntünün küçük hücrelere ayrılması
+6. Her hücre için yön histogramının oluşturulması
+7. Hücrelerin bloklar halinde normalize edilmesi
+8. Histogramların birleştirilerek özellik vektörünün oluşturulması
+
+### 4.2. Gradyan Hesaplama
+
+Yatay gradyan:
+
+$$
+G_x = I(x+1,y)-I(x-1,y)
+$$
+
+Dikey gradyan:
+
+$$
+G_y = I(x,y+1)-I(x,y-1)
+$$
+
+Gradyan büyüklüğü:
+
+$$
+G = \sqrt{G_x^2+G_y^2}
+$$
+
+Gradyan yönü:
+
+$$
+\theta = \operatorname{atan2}(G_y,G_x)
+$$
+
+Burada:
+
+- $I$: Piksel yoğunluk değeri
+- $G_x$: Yatay gradyan
+- $G_y$: Dikey gradyan
+- $G$: Gradyan büyüklüğü
+- $\theta$: Gradyan yönü
+
+### 4.3. Hücre ve Blok Yapısı
+
+HOG algoritmasında görüntü küçük hücrelere ayrılır. Her hücre içerisinde gradyan yönlerine göre histogram oluşturulur.
+
+Yaygın kullanılan örnek parametreler:
+
+| Parametre | Değer |
+|---|---|
+| Görüntü boyutu | 64 x 64 |
+| Hücre boyutu | 8 x 8 |
+| Blok boyutu | 2 x 2 hücre |
+| Yön aralığı | 0-180 derece |
+| Histogram kutusu | 9 |
+| Blok adımı | 1 hücre |
+
+Bu parametrelerle:
+
+- Hücre sayısı: 8 x 8
+- Blok sayısı: 7 x 7
+- Her bloktaki özellik sayısı: 2 x 2 x 9 = 36
+- Toplam özellik sayısı: 7 x 7 x 36 = 1764
+
+Dolayısıyla 64 x 64 boyutundaki bir görüntü, 1764 boyutlu bir HOG özellik vektörü ile temsil edilebilir.
+
+Bu parametreler örnek niteliğindedir ve deneysel çalışmalar sonucunda değiştirilebilir.
+
+### 4.4. Avantajları
+
+- Kenar ve şekil bilgilerini başarılı şekilde temsil eder.
+- Trafik levhalarındaki sembollerin ayırt edilmesini sağlar.
+- Blok normalizasyonu sayesinde bazı aydınlatma değişimlerine karşı dayanıklıdır.
+- SVM, KNN ve Random Forest gibi sınıflandırıcılarla kullanılabilir.
+
+### 4.5. Dezavantajları
+
+- Büyük perspektif ve dönme değişimlerinden etkilenebilir.
+- Düşük çözünürlüklü görüntülerde detay kaybı yaşanabilir.
+- Parametrelere bağlı olarak yüksek boyutlu özellik vektörleri oluşturabilir.
+- Gri seviyeli kullanımda renk bilgisini doğrudan temsil etmez.
+
+---
+
+## 5. LBP (Local Binary Pattern)
+
+LBP, görüntünün yerel doku özelliklerini temsil eden bir özellik çıkarım yöntemidir.
+
+Merkez pikselin çevresindeki komşu piksellerle karşılaştırılması prensibine dayanır.
+
+### 5.1. Çalışma Prensibi
+
+1. Görüntü gri seviyeye dönüştürülür.
+2. Bir merkez piksel belirlenir.
+3. Komşu pikseller merkez piksel ile karşılaştırılır.
+4. Büyük veya eşit olan komşulara 1 atanır.
+5. Küçük olan komşulara 0 atanır.
+6. Elde edilen ikili değer onluk sayıya dönüştürülür.
+7. LBP değerlerinin histogramı oluşturulur.
+
+LBP formülü:
+
+$$
+LBP_{P,R}=\sum_{p=0}^{P-1}s(g_p-g_c)2^p
+$$
+
+$$
+s(x)=
+\begin{cases}
+1, & x \geq 0 \\
+0, & x < 0
+\end{cases}
+$$
+
+Burada:
+
+- $P$: Komşu piksel sayısı
+- $R$: Komşuluk yarıçapı
+- $g_c$: Merkez piksel değeri
+- $g_p$: Komşu piksel değeri
+
+Trafik levhalarındaki yerel desenlerin, sembollerin ve karakterlerin temsil edilmesinde kullanılabilir.
+
+### 5.2. Avantajları
+
+- Hesaplama maliyeti düşüktür.
+- Yerel doku bilgilerini temsil eder.
+- Monoton gri seviye değişimlerine karşı dayanıklıdır.
+- Uygulanması kolaydır.
+
+### 5.3. Dezavantajları
+
+- Gürültüye duyarlı olabilir.
+- Genel geometrik şekli tek başına yeterli düzeyde temsil edemez.
+- Düşük çözünürlüklü görüntülerde ayırt edici özellikler azalabilir.
+
+---
+
+## 6. SIFT (Scale Invariant Feature Transform)
+
+SIFT, görüntü içerisindeki ayırt edici anahtar noktaları tespit eden ve bu noktaların çevresindeki özellikleri tanımlayan bir algoritmadır.
+
+### 6.1. Çalışma Prensibi
+
+1. Görüntünün farklı ölçeklerde temsil edilmesi
+2. Difference of Gaussians (DoG) ile anahtar noktaların belirlenmesi
+3. Kararsız anahtar noktaların elenmesi
+4. Anahtar noktaların baskın yönlerinin hesaplanması
+5. Her anahtar nokta için özellik tanımlayıcısının oluşturulması
+
+SIFT, her anahtar nokta için 128 boyutlu bir özellik tanımlayıcısı oluşturur.
+
+### 6.2. Trafik Levhalarında Kullanımı
+
+- Farklı uzaklıklardan görüntülenen levhaların eşleştirilmesi
+- Farklı yönlerde görüntülenen levhaların tanınması
+- Referans levhalar ile kamera görüntülerinin karşılaştırılması
+
+### 6.3. Avantajları
+
+- Ölçek değişimlerine karşı dayanıklıdır.
+- Görüntü düzlemindeki dönme değişimlerine karşı dayanıklıdır.
+- Yerel ve ayırt edici özellikler oluşturur.
+
+### 6.4. Dezavantajları
+
+- Hesaplama maliyeti görece yüksektir.
+- Gerçek zamanlı sistemlerde işlem süresini artırabilir.
+- Düşük detaylı levhalarda yeterli anahtar nokta bulunamayabilir.
+- Her görüntü için farklı sayıda tanımlayıcı üretebilir.
+
+---
+
+## 7. SURF (Speeded Up Robust Features)
+
+SURF, SIFT algoritmasına alternatif olarak geliştirilen anahtar nokta tabanlı bir özellik çıkarım yöntemidir.
+
+Hessian matrisi, integral görüntüler ve Haar dalgacıklarından yararlanır.
+
+Standart SURF tanımlayıcısı 64 boyutludur.
+
+### 7.1. Trafik Levhalarında Kullanımı
+
+Farklı ölçeklerde ve yönlerde görüntülenen trafik levhalarının referans görüntülerle eşleştirilmesinde kullanılabilir.
+
+### 7.2. Avantajları
+
+- SIFT'e göre daha hızlı çalışmak amacıyla geliştirilmiştir.
+- Ölçek ve dönme değişimlerine karşı dayanıklıdır.
+- Yerel özelliklerin çıkarılmasını sağlar.
+
+### 7.3. Dezavantajları
+
+- Düşük çözünürlüklü görüntülerde performansı düşebilir.
+- Anahtar nokta sayısı görüntüye göre değişebilir.
+- OpenCV içerisindeki kullanılabilirliği kurulum ve derleme seçeneklerine bağlıdır.
+
+---
+
+## 8. ORB (Oriented FAST and Rotated BRIEF)
+
+ORB, FAST anahtar nokta tespit algoritması ile yönlendirilmiş BRIEF özellik tanımlayıcısını birleştiren bir yöntemdir.
+
+### 8.1. Çalışma Prensibi
+
+1. FAST algoritması ile anahtar noktalar belirlenir.
+2. Anahtar noktalar uygunluklarına göre değerlendirilir.
+3. Anahtar noktaların yönleri hesaplanır.
+4. Döndürülmüş BRIEF tanımlayıcıları oluşturulur.
+5. Özellik eşleştirmesinde Hamming uzaklığı kullanılabilir.
+
+Standart ORB tanımlayıcısı 256 bit, yani 32 bayt uzunluğundadır.
+
+### 8.2. Trafik Levhalarında Kullanımı
+
+- Gerçek zamanlı trafik levhası tanıma
+- Araç kamerası görüntülerinin analizi
+- Referans görüntüler ile levha eşleştirme
+- Düşük işlem gücüne sahip sistemler
+
+### 8.3. Avantajları
+
+- Hesaplama maliyeti düşüktür.
+- Özellik eşleştirme işlemi hızlıdır.
+- Gerçek zamanlı uygulamalar için uygundur.
+
+### 8.4. Dezavantajları
+
+- Büyük ölçek ve perspektif değişimlerinde performansı düşebilir.
+- Düşük detaylı görüntülerde yeterli anahtar nokta bulunamayabilir.
+
+### 8.5. Anahtar Nokta Tabanlı Yöntemlerin Sınıflandırmada Kullanımı
+
+SIFT, SURF ve ORB yöntemleri her görüntü için farklı sayıda anahtar nokta ve tanımlayıcı üretebilir.
+
+SVM, KNN ve Random Forest gibi sabit boyutlu özellik vektörü bekleyen sınıflandırıcılarla kullanılabilmeleri için tanımlayıcıların sabit boyutlu bir temsile dönüştürülmesi gerekir.
+
+Bu amaçla Bag of Visual Words (BoVW) gibi yöntemlerden yararlanılabilir.
+
+---
+
+## 9. Kenar Tabanlı Özellik Çıkarımı
+
+Kenar tespiti, görüntüdeki piksel yoğunluğunun ani değişim gösterdiği bölgelerin belirlenmesi işlemidir.
+
+Trafik levhalarının dış sınırlarının, iç sembollerinin ve yazılarının belirlenmesinde kullanılabilir.
+
+### 9.1. Sobel
+
+Görüntünün yatay ve dikey yönlerdeki yoğunluk değişimlerini birinci türev yaklaşımı ile hesaplar.
+
+Yatay Sobel filtresi:
+
+$$
+K_x=
+\begin{bmatrix}
+-1 & 0 & 1 \\
+-2 & 0 & 2 \\
+-1 & 0 & 1
+\end{bmatrix}
+$$
+
+Dikey Sobel filtresi:
+
+$$
+K_y=
+\begin{bmatrix}
+-1 & -2 & -1 \\
+0 & 0 & 0 \\
+1 & 2 & 1
+\end{bmatrix}
+$$
+
+### 9.2. Prewitt
+
+Sobel algoritmasına benzer şekilde yatay ve dikey yoğunluk değişimlerini hesaplar. Farklı filtre katsayıları kullanır.
+
+### 9.3. Canny
+
+Çok aşamalı bir kenar tespit algoritmasıdır.
+
+Temel aşamaları:
+
+1. Gaussian filtre ile gürültünün azaltılması
+2. Gradyan büyüklüğü ve yönünün hesaplanması
+3. Non-Maximum Suppression uygulanması
+4. Çift eşikleme
+5. Histerezis ile kenar takibi
+
+### 9.4. Laplacian
+
+Görüntünün ikinci türevini kullanarak yoğunluk değişimlerinin belirlenmesini sağlar.
+
+### 9.5. Çıkarılabilecek Özellikler
+
+Kenar tespit algoritmalarının çıktılarından aşağıdaki sayısal özellikler hesaplanabilir:
+
+- Toplam kenar pikseli sayısı
+- Kenar yoğunluğu
+- Kenar yönü dağılımı
+- Kontur uzunluğu
+- Kapalı kontur sayısı
+
+Kenar yoğunluğu:
+
+$$
+D=\frac{N_{edge}}{N_{total}}
+$$
+
+Kenar tespiti tek başına her zaman bir özellik vektörü oluşturmaz. Tespit edilen kenarlar üzerinden sayısal özelliklerin hesaplanması gerekir.
+
+### 9.6. Avantajları
+
+- Nesne sınırlarının belirlenmesini sağlar.
+- Geometrik şekil analizini destekler.
+- Hesaplama maliyeti genellikle düşüktür.
+
+### 9.7. Dezavantajları
+
+- Gürültü ve bulanıklıktan etkilenebilir.
+- Arka plandaki nesneler gereksiz kenarlar oluşturabilir.
+- Eşik ve filtre parametrelerine duyarlı olabilir.
+
+---
+
+## 10. Gabor Filtreleri
+
+Gabor filtreleri, görüntü içerisindeki farklı yön ve frekanslara sahip desenlerin analiz edilmesinde kullanılır.
+
+Farklı yönlerde ve frekanslarda filtreler uygulanarak görüntünün yerel doku özellikleri çıkarılabilir.
+
+Gabor filtrelerinin yanıtlarından:
+
+- Ortalama
+- Standart sapma
+- Enerji
+- Filtre yanıtı büyüklüğü
+
+gibi sayısal özellikler hesaplanabilir.
+
+### 10.1. Trafik Levhalarında Kullanımı
+
+- Sembollerin temsil edilmesi
+- Yazı ve rakamların analizi
+- Yönlü çizgilerin belirlenmesi
+- Yerel doku özelliklerinin çıkarılması
+
+### 10.2. Avantajları
+
+- Yön ve frekans bilgilerini birlikte temsil eder.
+- Yerel desenlerin analizinde etkilidir.
+
+### 10.3. Dezavantajları
+
+- Çok sayıda filtre kullanıldığında hesaplama maliyeti artar.
+- Filtre parametrelerinin belirlenmesi gerekir.
+- Yüksek boyutlu özellik vektörleri oluşturabilir.
+
+---
+
+## 11. CNN Tabanlı Özellik Çıkarımı
+
+CNN (Convolutional Neural Network), görüntülerden otomatik olarak özellik öğrenebilen bir derin öğrenme mimarisidir.
+
+Geleneksel özellik çıkarım yöntemlerinden farklı olarak kullanılacak özellikler manuel olarak belirlenmek yerine eğitim sırasında öğrenilir.
+
+### 11.1. Çalışma Prensibi
+
+CNN katmanları genel olarak farklı seviyelerde özellikler öğrenebilir:
+
+- İlk katmanlar: Kenarlar, renkler ve basit çizgiler
+- Orta katmanlar: Geometrik şekiller ve yerel desenler
+- Derin katmanlar: Karmaşık semboller ve nesneye özgü yapılar
+
+Kullanılabilecek CNN mimarileri:
+
+- VGG16
+- ResNet
+- MobileNet
+- EfficientNet
+
+Önceden eğitilmiş CNN modellerinin sınıflandırma katmanları kaldırılarak özellik çıkarıcı olarak kullanılmaları mümkündür.
+
+Elde edilen özellik vektörleri SVM, KNN veya Random Forest gibi geleneksel makine öğrenmesi algoritmalarına da verilebilir.
+
+### 11.2. Avantajları
+
+- Özellikleri otomatik olarak öğrenir.
+- Karmaşık görüntü yapılarını temsil edebilir.
+- Yüksek sınıflandırma doğruluğu potansiyeline sahiptir.
+- Transfer learning ile önceden eğitilmiş modellerden yararlanılabilir.
+
+### 11.3. Dezavantajları
+
+- Eğitim için yüksek işlem gücü gerekebilir.
+- Yeterli ve çeşitli eğitim verisine ihtiyaç duyabilir.
+- Öğrenilen özelliklerin yorumlanması geleneksel yöntemlere göre daha zordur.
+
+---
+
+## 12. Özellik Çıkarım Yöntemlerinin Karşılaştırılması
+
+| Yöntem | Özellik türü | İşlem maliyeti | Temel kullanım amacı |
+|---|---|---|---|
+| Renk Histogramı | Renk | Düşük | Renk dağılımının temsil edilmesi |
+| HSV tabanlı özellikler | Renk | Düşük | Renk gruplarının ayrılması |
+| Kontur Analizi | Geometrik şekil | Düşük | Levha şeklinin belirlenmesi |
+| Hu Moments | Geometrik şekil | Düşük | Şeklin momentlerle temsil edilmesi |
+| Hough Transform | Geometrik yapı | Orta | Daire ve doğruların tespiti |
+| HOG | Kenar ve gradyan | Orta | Sembol ve şekil analizi |
+| LBP | Yerel doku | Düşük | Yerel desenlerin temsil edilmesi |
+| SIFT | Anahtar noktalar | Yüksek | Ölçek ve dönme dayanımlı eşleştirme |
+| SURF | Anahtar noktalar | Orta | Hızlı yerel özellik çıkarımı |
+| ORB | Anahtar noktalar | Düşük | Gerçek zamanlı eşleştirme |
+| Canny / Sobel | Kenar | Düşük-Orta | Nesne sınırlarının belirlenmesi |
+| Gabor | Doku ve yön | Orta-Yüksek | Yönlü desenlerin analizi |
+| CNN | Öğrenilen özellikler | Modele bağlı | Otomatik özellik öğrenimi |
+
+Tablodaki işlem maliyetleri genel niteliktedir. Gerçek işlem süreleri görüntü boyutuna, algoritma parametrelerine, donanıma ve kullanılan uygulamaya göre değişebilir.
+
+---
+
+## 13. Proje Kapsamında Kullanılması Planlanan Yöntemler
+
+Projenin Faz 3 aşamasında geleneksel görüntü işleme ve makine öğrenmesi yöntemlerinin birlikte kullanılması kapsamında aşağıdaki özellik çıkarım yöntemleri öncelikli olarak değerlendirilecektir:
+
+1. HOG
+2. HSV tabanlı renk histogramı
+3. Geometrik özellikler
+
+Bu yöntemlerin seçilme gerekçeleri:
+
+- HOG ile levhaların iç sembolleri ve kenar yapıları temsil edilebilir.
+- HSV renk histogramı ile levhaların renk dağılımları temsil edilebilir.
+- Geometrik özellikler ile levhaların dış şekilleri temsil edilebilir.
+
+Bu özelliklerin birlikte kullanılmasıyla trafik levhalarının farklı ayırt edici özelliklerinin tek bir özellik vektöründe temsil edilmesi amaçlanmaktadır.
+
+LBP, SIFT, SURF, ORB, Gabor ve CNN tabanlı yöntemler alternatif veya karşılaştırmalı yöntemler olarak değerlendirilebilir.
+
+### 13.1. Özellik Birleştirme (Feature Fusion)
+
+Farklı özellik çıkarım yöntemlerinden elde edilen özellik vektörlerinin birleştirilmesi işlemidir.
+
+Önerilen birleşik özellik vektörü:
+
+$$
+F=[F_{HOG},F_{HSV},F_{Geo}]
+$$
+
+Burada:
+
+- $F_{HOG}$: HOG özellik vektörü
+- $F_{HSV}$: HSV renk histogramı
+- $F_{Geo}$: Geometrik özellik vektörü
+- $F$: Birleştirilmiş özellik vektörü
+
+Örnek özellik boyutları:
+
+| Özellik | Boyut |
+|---|---:|
+| HOG | 1764 |
+| HSV histogramı (H: 16, S: 8, V: 8) | 32 |
+| Geometrik özellikler | 7 |
+| Toplam | 1803 |
+
+Bu değerler örnek parametreler üzerinden hesaplanmıştır. Kesin özellik vektörü boyutu uygulama aşamasında belirlenecektir.
+
+### 13.2. Özellik Normalizasyonu
+
+Farklı yöntemlerden elde edilen özellikler farklı değer aralıklarına sahip olabilir.
+
+Özellikle SVM ve KNN algoritmalarında özellik ölçeklerinin dengelenmesi önemlidir.
+
+Bu amaçla StandardScaler veya Min-Max Normalization kullanılabilir.
+
+Standardizasyon formülü:
+
+$$
+z=\frac{x-\mu}{\sigma}
+$$
+
+Burada:
+
+- $x$: Özellik değeri
+- $\mu$: Eğitim verisinin özellik ortalaması
+- $\sigma$: Eğitim verisinin standart sapması
+
+Normalizasyon parametreleri yalnızca eğitim verisi üzerinden hesaplanmalı ve aynı parametreler doğrulama ve test verilerine uygulanmalıdır.
+
+---
+
+## 14. Önerilen Sistem Akışı
+
+```mermaid
+flowchart TD
+    A[CARLA Kamera Goruntusu] --> B[On Isleme]
+    B --> C[Levha Tespiti ve ROI]
+    C --> D[Boyutlandirma]
+    D --> E[HOG]
+    D --> F[HSV Renk Histogrami]
+    D --> G[Geometrik Ozellikler]
+    E --> H[Ozellik Birlestirme]
+    F --> H
+    G --> H
+    H --> I[Ozellik Normalizasyonu]
+    I --> J[Makine Ogrenmesi]
+    J --> K[Trafik Levhasi Siniflandirma]
+```
+
+Sistem akışında CARLA simülasyonundan elde edilen kamera görüntüleri ön işleme aşamasından geçirilir.
+
+Tespit edilen trafik levhasının ilgili görüntü bölgesi (Region of Interest - ROI) üzerinden özellikler çıkarılır.
+
+Özellik çıkarım yöntemlerinden elde edilen sayısal vektörler birleştirilerek makine öğrenmesi algoritmalarına giriş olarak verilir.
+
+Kullanılması planlanan sınıflandırma algoritmaları:
+
+- Support Vector Machine (SVM)
+- Random Forest
+- K-Nearest Neighbors (KNN)
+
+---
+
+## 15. CARLA Simülasyonunda Değerlendirme
+
+CARLA simülasyonunda trafik levhalarının farklı çevresel koşullarda görüntülenmesi sağlanabilir.
+
+Özellik çıkarım yöntemlerinin aşağıdaki koşullarda değerlendirilmesi önerilmektedir:
+
+- Gündüz
+- Gece
+- Güneşli hava
+- Bulutlu hava
+- Yağmurlu hava
+- Sisli hava
+- Farklı kamera uzaklıkları
+- Farklı kamera açıları
+- Farklı görüntü çözünürlükleri
+- Kısmi örtülme durumları
+
+Bu koşullar altında yöntemlerin renk, şekil, kenar ve sembol bilgilerini ne ölçüde koruyabildiği incelenebilir.
+
+---
+
+## 16. Deneysel Karşılaştırma Planı
+
+Özellik çıkarım yöntemlerinin sınıflandırma performansına katkısını belirlemek amacıyla yöntemlerin ayrı ayrı ve birlikte değerlendirilmesi önerilmektedir.
+
+| Deney | Kullanılan özellikler |
+|---|---|
+| Deney 1 | HOG |
+| Deney 2 | HSV renk histogramı |
+| Deney 3 | Geometrik özellikler |
+| Deney 4 | HOG + HSV |
+| Deney 5 | HOG + Geometrik özellikler |
+| Deney 6 | HSV + Geometrik özellikler |
+| Deney 7 | HOG + HSV + Geometrik özellikler |
+
+Her özellik kombinasyonu SVM, Random Forest ve KNN algoritmaları ile test edilebilir.
+
+Böylece toplam 21 temel özellik-sınıflandırıcı kombinasyonu karşılaştırılabilir.
+
+Karşılaştırmaların adil olması için aynı eğitim, doğrulama ve test veri bölümleri kullanılmalıdır.
+
+CARLA üzerinden ardışık kamera görüntüleri toplanması durumunda birbirine çok benzeyen görüntülerin hem eğitim hem test verisine dahil edilmesinden kaçınılmalıdır.
+
+### 16.1. Performans Metrikleri
+
+Sınıflandırma performansının değerlendirilmesinde:
+
+- Accuracy
+- Precision
+- Recall
+- F1-Score
+- Confusion Matrix
+- Özellik çıkarım süresi
+- Sınıflandırma süresi
+- FPS (Frames Per Second)
+
+metrikleri kullanılabilir.
+
+Levha tespiti aşamasında ise IoU (Intersection over Union) gibi konumsal değerlendirme metriklerinden yararlanılabilir.
+
+Deneysel sonuçlar uygulama ve test aşamaları tamamlandıktan sonra raporlanacaktır.
+
+---
+
+## 17. Kullanılabilecek Python Kütüphaneleri
+
+| Kütüphane | Kullanım amacı |
+|---|---|
+| OpenCV | Görüntü işleme, HSV, kontur, kenar tespiti, HOG, SIFT, ORB |
+| NumPy | Sayısal işlemler ve özellik vektörleri |
+| scikit-image | HOG, LBP ve Gabor özellikleri |
+| scikit-learn | Normalizasyon, sınıflandırma ve değerlendirme |
+| Matplotlib | Görselleştirme |
+| Pandas | Deneysel sonuçların kaydedilmesi |
+| CARLA Python API | Simülasyon ve kamera görüntülerinin elde edilmesi |
+
+---
+
+## 18. Sonuç
+
+Trafik levhalarının tanınmasında renk, geometrik şekil, kenar, doku ve yerel anahtar nokta tabanlı özellik çıkarım yöntemlerinden yararlanılabilir.
+
+HOG, HSV renk histogramı ve geometrik özelliklerin birlikte kullanılması, trafik levhalarının farklı ayırt edici özelliklerinin temsil edilmesini sağlayabilir.
+
+Proje kapsamında bu yöntemlerin ayrı ayrı ve birleştirilmiş özellik vektörleri halinde değerlendirilmesi planlanmaktadır.
+
+En uygun özellik çıkarım yöntemi ve sınıflandırma algoritması, CARLA simülasyonunda gerçekleştirilecek deneysel çalışmalar sonucunda belirlenecektir.
