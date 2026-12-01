@@ -1,4 +1,4 @@
-"""
+r"""
 BİG BANG - CARLA Trafik Levhası Tespit ve Tanıma
 Projenin tek giriş noktası. Her araç bir alt komutla çalışır.
 

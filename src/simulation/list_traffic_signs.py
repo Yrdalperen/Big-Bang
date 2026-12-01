@@ -127,13 +127,16 @@ def main(argv=None):
             rows.append([map_name, "actor", t, n])
         for t, n in env_counts.items():
             rows.append([map_name, "environment", t, n])
+    # Her taramanın kendi dosyası olsun, birbirinin üzerine yazmasın
+    suffix = "all" if args.all else (maps[0] and short_name(maps[0])) or "current"
+    out_file = RESULTS_FILE.with_name(f"sign_inventory_{suffix}.csv")
+    out_file.parent.mkdir(parents=True, exist_ok=True)
 
-    RESULTS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with RESULTS_FILE.open("w", newline="", encoding="utf-8") as f:
+    with out_file.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["map", "source", "type", "count"])
         w.writerows(rows)
-    print(f"\nSonuçlar kaydedildi: {RESULTS_FILE}")
+    print(f"\nSonuçlar kaydedildi: {out_file}")
     if skipped:
         print(f"Atlanan haritalar: {', '.join(skipped)}")
 

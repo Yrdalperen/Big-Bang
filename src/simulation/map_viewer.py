@@ -38,9 +38,11 @@ def main(argv=None):
                                            + (p.location.y - center_y) ** 2)
 
     # Spectator kamerasını bu noktanın 35 m üstüne, aşağı bakacak şekilde koy
+    # yaw sabit: her haritada ekranın yukarısı aynı yön (+X) olsun.
+    # pitch -89.9: tam -90'da Unreal'da gimbal lock olup görüntü dönebiliyor.
     world.get_spectator().set_transform(carla.Transform(
         center.location + carla.Location(z=35),
-        carla.Rotation(pitch=-90, yaw=center.rotation.yaw)))
+        carla.Rotation(pitch=-89.9, yaw=0.0, roll=0.0)))
 
     debug = world.debug
     # Yeşil: yollar ve şerit yönleri
