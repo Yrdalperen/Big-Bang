@@ -12,6 +12,8 @@ Komutlar:
   map      Haritayı yükler, yolları ve başlangıç noktalarını çizer
   weather  Autopilot araçla canlı kamera, hava durumunu klavyeden değiştir
   signs    Haritalardaki trafik levhalarını listeler (Faz 0)
+collect  Town15'te araç sürer, kamera görüntülerini kaydeder (Faz 1)
+  
 
 Yeni bir faz eklendikçe (veri toplama, eğitim, canlı tespit...) buraya
 yeni bir komut eklenir. Asıl kod her zaman src/ altında durur.
@@ -24,6 +26,7 @@ COMMANDS = {
     "map":     ("src.simulation.map_viewer",         "Harita görüntüleyici"),
     "weather": ("src.simulation.weather_tester",     "Hava durumu test aracı"),
     "signs":   ("src.simulation.list_traffic_signs", "Levha envanteri (Faz 0)"),
+    "collect": ("src.simulation.collect_data",       "Veri toplama (Faz 1)"),
 }
 
 
