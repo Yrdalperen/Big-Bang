@@ -2,3 +2,7 @@
 __pycache__/
 *.pyc
 experiments/results/*.csv
+data/raw/*
+data/processed/*
+!data/raw/.gitkeep
+!data/processed/.gitkeep
