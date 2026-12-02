@@ -1,0 +1,55 @@
+"""
+Haritadaki levha plakalarını bulur, sınıflandırır ve plakanın 3D kutusunu verir.
+Kurallar: docs/Dataset_Classes.md ve 2a keşfi.
+"""
+import carla
+
+CLASSES = {1: "dur", 2: "yol_ver", 3: "hiz_30", 4: "yaya_gecidi", 5: "kasis"}
+
+# Tek parça (direk + plaka) modellerde plakanın yüksekliği = genişlik x oran
+TOP_CROP = {4: 1.0,     # yaya geçidi: kare
+            5: 0.87}    # kasis: eşkenar üçgen (yükseklik ≈ 0.87 x kenar)
+
+
+def classify(obj):
+    """Çevre nesnesinin sınıf numarasını döndürür; bizim sınıflardan değilse None."""
+    name = obj.name
+    if obj.type == carla.CityObjectLabel.TrafficSigns:   # iki parçalı levhaların plakası
+        if name.startswith("BP_Stop"):
+            return 1
+        if name.startswith("BP_Yield"):
+            return 2
+        if name.startswith("BP_SpeedLimit30"):
+            return 3
+    if name.startswith("SM_Signal_CrossWalk"):
+        return 4
+    if name.startswith("SM_Signal_BumpAhead"):
+        return 5
+    return None
+
+
+def plate_bbox(obj, cls):
+    """Plakanın kutusu. Tek parçalı modellerde kutunun sadece üst kısmını alır."""
+    bb = obj.bounding_box
+    if cls not in TOP_CROP:
+        return bb                          # iki parçalı: kutu zaten sadece plaka
+
+    e = bb.extent
+    half_h = e.x * TOP_CROP[cls]           # plaka yüksekliğinin yarısı (e.x = genişliğin yarısı)
+    top = bb.location.z + e.z              # kutunun en üst noktası
+    center = carla.Location(bb.location.x, bb.location.y, top - half_h)
+    plate = carla.BoundingBox(center, carla.Vector3D(e.x, e.y, half_h))
+    plate.rotation = bb.rotation
+    return plate
+
+
+def get_signs(world):
+    """Haritadaki bütün hedef levhalar: [{id, cls, name, bbox}, ...]"""
+    signs = []
+    for obj in world.get_environment_objects(carla.CityObjectLabel.Any):
+        cls = classify(obj)
+        if cls is None:
+            continue
+        signs.append({"id": obj.id, "cls": cls, "name": obj.name,
+                      "bbox": plate_bbox(obj, cls)})
+    return signs
