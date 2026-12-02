@@ -24,7 +24,9 @@ import carla
 import cv2
 import numpy as np
 from src.simulation.projection import build_K, bbox_to_2d
-from src.simulation.signs import CLASSES, get_signs
+from src.simulation.signs import CLASSES,FRONT_SIGN ,get_signs
+from src.simulation.visibillity import  COLORS, OK, check, facing
+
 IMG_W, IMG_H, FOV = 1280, 720, 90
 
 def main(argv=None):
@@ -44,6 +46,10 @@ def main(argv=None):
                         help="Levha kutularını çizip boxes/ klasörüne kaydet (kontrol için)")
     parser.add_argument("--max-dist", type=float, default=60.0,
                         help="Bu mesafeden (m) uzaktaki levhaları atla")
+    parser.add_argument("--min-px", type=int, default=15,
+                        help="Kutunun dar kenarı bundan küçükse etiketleme (piksel)")
+    parser.add_argument("--min-cos", type=float, default=0.3,
+                        help="Levha bu açıdan daha yandan görünüyorsa etiketleme (0.3 ≈ 72°)")
     args = parser.parse_args(argv)
     random.seed(args.seed)
     client = carla.Client(args.host, args.port)
@@ -145,10 +151,16 @@ def main(argv=None):
                     box = bbox_to_2d(s["bbox"], w2c, K, IMG_W, IMG_H)
                     if box is None:
                         continue
+                    cos_a = facing(s["bbox"], cam_loc, FRONT_SIGN[s["cls"]])
+                    status = check(box, cos_a, args.min_px, args.min_cos)
+
                     x1, y1, x2, y2 = map(int, box)
-                    cv2.rectangle(bgr, (x1, y1), (x2, y2), (0, 255, 0), 2)
-                    cv2.putText(bgr, CLASSES[s["cls"]], (x1, max(12, y1 - 4)),
-                                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1)
+                    color = COLORS[status]
+                    name = CLASSES[s["cls"]]
+                    label = name if status == OK else f"{name}:{status}"
+                    cv2.rectangle(bgr, (x1, y1), (x2, y2), color, 2)
+                    cv2.putText(bgr, label, (x1, max(12, y1 - 4)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
                 cv2.imwrite(str(box_dir / f"{image.frame:06d}.png"), bgr)
             saved += 1
             print(f"\r{saved}/{args.frames} görüntü kaydedildi", end="")

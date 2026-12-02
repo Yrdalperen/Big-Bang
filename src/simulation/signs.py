@@ -5,6 +5,9 @@ Kurallar: docs/Dataset_Classes.md ve 2a keşfi.
 import carla
 
 CLASSES = {1: "dur", 2: "yol_ver", 3: "hiz_30", 4: "yaya_gecidi", 5: "kasis"}
+# Yüzey normalinin (right vector) ön yüzü göstermesi için çarpan.
+# Başlangıçta hepsi +1; --draw testinde ters çıkan sınıf -1 yapılır.
+FRONT_SIGN = {1: 1, 2: 1, 3: 1, 4: 1, 5: 1}
 
 # Tek parça (direk + plaka) modellerde plakanın yüksekliği = genişlik x oran
 TOP_CROP = {4: 1.0,     # yaya geçidi: kare
