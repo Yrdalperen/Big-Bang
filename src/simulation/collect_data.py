@@ -23,9 +23,10 @@ from pathlib import Path
 import carla
 import cv2
 import numpy as np
-from src.simulation.projection import build_K, bbox_to_2d
+from src.simulation.projection import bbox_min_depth, bbox_to_2d, build_K
 from src.simulation.signs import CLASSES,FRONT_SIGN ,get_signs
-from src.simulation.visibillity import  COLORS, OK, check, facing
+from src.simulation.visibility import  COLORS, OCCLUDED, OK, check, decode_depth, facing, occlusion_ratio
+
 
 IMG_W, IMG_H, FOV = 1280, 720, 90
 
@@ -50,6 +51,8 @@ def main(argv=None):
                         help="Kutunun dar kenarı bundan küçükse etiketleme (piksel)")
     parser.add_argument("--min-cos", type=float, default=0.3,
                         help="Levha bu açıdan daha yandan görünüyorsa etiketleme (0.3 ≈ 72°)")
+    parser.add_argument("--max-occ", type=float, default=0.4,
+                        help="Kutunun bu orandan fazlası engelliyse etiketleme")
     args = parser.parse_args(argv)
     random.seed(args.seed)
     client = carla.Client(args.host, args.port)
@@ -98,17 +101,26 @@ def main(argv=None):
         vehicle.set_autopilot(True, tm.get_port())
 
         # --- Ön kamera ---
+        # --- Kameralar: RGB ve derinlik AYNI yerde olmalı (piksel piksel örtüşsünler) ---
+        cam_tf = carla.Transform(carla.Location(x=1.5, z=2.4))
+
         cam_bp = bp_lib.find("sensor.camera.rgb")
         cam_bp.set_attribute("image_size_x", str(IMG_W))
         cam_bp.set_attribute("image_size_y", str(IMG_H))
         cam_bp.set_attribute("fov", str(FOV))
-        camera = world.spawn_actor(cam_bp,
-                                   carla.Transform(carla.Location(x=1.5, z=2.4)),
-                                   attach_to=vehicle)
+        camera = world.spawn_actor(cam_bp, cam_tf, attach_to=vehicle)
         actors.append(camera)
         images = queue.Queue()
         camera.listen(images.put)
 
+        depth_bp = bp_lib.find("sensor.camera.depth")
+        depth_bp.set_attribute("image_size_x", str(IMG_W))
+        depth_bp.set_attribute("image_size_y", str(IMG_H))
+        depth_bp.set_attribute("fov", str(FOV))
+        depth_cam = world.spawn_actor(depth_bp, cam_tf, attach_to=vehicle)
+        actors.append(depth_cam)
+        depths = queue.Queue()
+        depth_cam.listen(depths.put)
         # --- Çıktı klasörü: her çalıştırma ayrı bir oturum ---
         session = f"{args.map}_{datetime.now():%Y%m%d_%H%M%S}"
         out_dir = Path("data/raw") / session / "rgb"
@@ -127,6 +139,9 @@ def main(argv=None):
         while saved < args.frames:
             world.tick()                        # dünyayı 0.05 sn ilerlet
             image = images.get(timeout=5.0)     # bu adımın kamera karesi
+            depth = depths.get(timeout=5.0)     # aynı adımın derinlik karesi
+            if depth.frame != image.frame:
+                raise RuntimeError(f"Kare uyuşmazlığı: rgb {image.frame}, derinlik {depth.frame}")
             step += 1
 
             # CARLA penceresinde kameranın gördüğünü izleyebilmek için
@@ -145,6 +160,7 @@ def main(argv=None):
                 w2c = np.array(image.transform.get_inverse_matrix())
                 cam_loc = image.transform.location
                 bgr = np.frombuffer(image.raw_data, dtype=np.uint8).reshape(IMG_H, IMG_W, 4)[:, :, :3].copy()
+                depth_m = decode_depth(depth, IMG_H, IMG_W)
                 for s in signs:
                     if s["bbox"].location.distance(cam_loc) > args.max_dist:
                         continue
@@ -153,11 +169,18 @@ def main(argv=None):
                         continue
                     cos_a = facing(s["bbox"], cam_loc, FRONT_SIGN[s["cls"]])
                     status = check(box, cos_a, args.min_px, args.min_cos)
-
+                    occ = None
+                    if status == OK:
+                        sign_z = bbox_min_depth(s["bbox"], w2c)
+                        occ = occlusion_ratio(depth_m, box, sign_z)
+                        if occ > args.max_occ:
+                            status = OCCLUDED
                     x1, y1, x2, y2 = map(int, box)
                     color = COLORS[status]
                     name = CLASSES[s["cls"]]
                     label = name if status == OK else f"{name}:{status}"
+                    if occ is not None:
+                        label += f" {occ:.2f}"
                     cv2.rectangle(bgr, (x1, y1), (x2, y2), color, 2)
                     cv2.putText(bgr, label, (x1, max(12, y1 - 4)),
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1)
