@@ -21,7 +21,11 @@ from datetime import datetime
 from pathlib import Path
 
 import carla
-
+import cv2
+import numpy as np
+from src.simulation.projection import build_K, bbox_to_2d
+from src.simulation.signs import CLASSES, get_signs
+IMG_W, IMG_H, FOV = 1280, 720, 90
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="CARLA veri toplama (Faz 1)")
@@ -36,6 +40,10 @@ def main(argv=None):
                         help="Rastgelelik tohumu: aynı tohum = aynı başlangıç noktası")
     parser.add_argument("--spawn", type=int, default=None,
                         help="Başlangıç noktası numarası (numaralar için: .\\run map --map Town15)")
+    parser.add_argument("--draw", action="store_true",
+                        help="Levha kutularını çizip boxes/ klasörüne kaydet (kontrol için)")
+    parser.add_argument("--max-dist", type=float, default=60.0,
+                        help="Bu mesafeden (m) uzaktaki levhaları atla")
     args = parser.parse_args(argv)
     random.seed(args.seed)
     client = carla.Client(args.host, args.port)
@@ -85,9 +93,9 @@ def main(argv=None):
 
         # --- Ön kamera ---
         cam_bp = bp_lib.find("sensor.camera.rgb")
-        cam_bp.set_attribute("image_size_x", "1280")
-        cam_bp.set_attribute("image_size_y", "720")
-        cam_bp.set_attribute("fov", "90")
+        cam_bp.set_attribute("image_size_x", str(IMG_W))
+        cam_bp.set_attribute("image_size_y", str(IMG_H))
+        cam_bp.set_attribute("fov", str(FOV))
         camera = world.spawn_actor(cam_bp,
                                    carla.Transform(carla.Location(x=1.5, z=2.4)),
                                    attach_to=vehicle)
@@ -100,6 +108,13 @@ def main(argv=None):
         out_dir = Path("data/raw") / session / "rgb"
         out_dir.mkdir(parents=True, exist_ok=True)
         print(f"Kayıt klasörü: {out_dir}")
+        signs = get_signs(world)
+        counts = {name: sum(1 for s in signs if CLASSES[s["cls"]] == name) for name in CLASSES.values()}
+        print(f"Haritada {len(signs)} hedef levha: {counts}")
+        K = build_K(IMG_W, IMG_H, FOV)
+        if args.draw:
+            box_dir = out_dir.parent / "boxes"
+            box_dir.mkdir(exist_ok=True)
 
         spectator = world.get_spectator()
         saved, step = 0, 0
@@ -119,6 +134,22 @@ def main(argv=None):
             if speed < 1.0:
                 continue
             image.save_to_disk(str(out_dir / f"{image.frame:06d}.png"))
+            if args.draw:
+                # Görüntü çekildiği andaki kamera konumu (camera.get_transform() bir adım kayabilir)
+                w2c = np.array(image.transform.get_inverse_matrix())
+                cam_loc = image.transform.location
+                bgr = np.frombuffer(image.raw_data, dtype=np.uint8).reshape(IMG_H, IMG_W, 4)[:, :, :3].copy()
+                for s in signs:
+                    if s["bbox"].location.distance(cam_loc) > args.max_dist:
+                        continue
+                    box = bbox_to_2d(s["bbox"], w2c, K, IMG_W, IMG_H)
+                    if box is None:
+                        continue
+                    x1, y1, x2, y2 = map(int, box)
+                    cv2.rectangle(bgr, (x1, y1), (x2, y2), (0, 255, 0), 2)
+                    cv2.putText(bgr, CLASSES[s["cls"]], (x1, max(12, y1 - 4)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 0), 1)
+                cv2.imwrite(str(box_dir / f"{image.frame:06d}.png"), bgr)
             saved += 1
             print(f"\r{saved}/{args.frames} görüntü kaydedildi", end="")
 
