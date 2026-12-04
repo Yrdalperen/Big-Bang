@@ -47,12 +47,15 @@ def plate_bbox(obj, cls):
 
 
 def get_signs(world):
-    """Haritadaki bütün hedef levhalar: [{id, cls, name, bbox}, ...]"""
+    """Haritadaki bütün hedef levhalar: [{id, cls, name, key, bbox}, ...]"""
     signs = []
     for obj in world.get_environment_objects(carla.CityObjectLabel.Any):
         cls = classify(obj)
         if cls is None:
             continue
-        signs.append({"id": obj.id, "cls": cls, "name": obj.name,
+        loc = obj.bounding_box.location
+        # Sabit kimlik: BP_ levhaların adı her harita yüklemesinde değişiyor, konumu değişmiyor
+        key = f"{CLASSES[cls]}@{loc.x:.1f},{loc.y:.1f},{loc.z:.1f}"
+        signs.append({"id": obj.id, "cls": cls, "name": obj.name, "key": key,
                       "bbox": plate_bbox(obj, cls)})
     return signs
