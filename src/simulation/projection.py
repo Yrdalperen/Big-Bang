@@ -51,3 +51,9 @@ def bbox_to_2d(bbox, w2c, K, img_w, img_h):
         return None
     # Kısmen dışarıdaysa ekran sınırına kırp
     return (max(0.0, x1), max(0.0, y1), min(img_w - 1.0, x2), min(img_h - 1.0, y2))
+
+def bbox_min_depth(bbox, w2c):
+    """Kutunun kameraya en yakın köşesinin derinliği (m), kamera ileri ekseni boyunca."""
+    verts = bbox.get_world_vertices(carla.Transform())
+    pts = np.array([[v.x, v.y, v.z] for v in verts])
+    return float(world_to_camera(pts, w2c)[:, 2].min())
