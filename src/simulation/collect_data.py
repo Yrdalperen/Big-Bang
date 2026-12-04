@@ -36,6 +36,7 @@ from src.simulation.signs import CLASSES, FRONT_SIGN, get_signs
 from src.simulation.visibility import COLORS, OCCLUDED, OK, check, decode_depth, facing, occlusion_ratio
 
 IMG_W, IMG_H, FOV = 1280, 720, 90
+JPEG_QUALITY = 95   # görüntüler kalite 95 JPEG olarak saklanır (PNG'nin ~1/5'i boyutunda)
 
 # Etiket formatı ya da filtre mantığı değiştiğinde 1 artır, nedenini yaz.
 # 1: ilk sürüm (obj alanı)
@@ -231,10 +232,12 @@ def main(argv=None):
         K = build_K(IMG_W, IMG_H, FOV)
 
         # --- Oturum bilgileri: bu veri hangi ayarlarla üretildi? ---
+                # --- Oturum bilgileri: bu veri hangi ayarlarla üretildi? ---
         meta = {
             "map": args.map, "spawn": args.spawn, "seed": args.seed,
             "weather": args.weather, "motion_blur": args.blur, "traffic": 0,
             "img_w": IMG_W, "img_h": IMG_H, "fov": FOV,
+            "image_format": "jpg", "jpeg_quality": JPEG_QUALITY,
             "every": args.every, "frames": args.frames,
             "filters": {"max_dist": args.max_dist, "min_px": args.min_px,
                         "min_cos": args.min_cos, "max_occ": args.max_occ},
@@ -266,7 +269,8 @@ def main(argv=None):
                 continue
 
             name = f"{image.frame:06d}"
-            image.save_to_disk(str(rgb_dir / f"{name}.png"))
+            bgr = np.frombuffer(image.raw_data, dtype=np.uint8).reshape(IMG_H, IMG_W, 4)[:, :, :3]
+            cv2.imwrite(str(rgb_dir / f"{name}.jpg"), bgr, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
 
             results = evaluate_signs(signs, image, depth, K, args)
             label = make_label(image, step, speed, results)
