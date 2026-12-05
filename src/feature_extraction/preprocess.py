@@ -12,7 +12,8 @@ Adımlar:
   4) Normalizasyon: değerler 0-1 arasına (float32)
 
 Kullanım (kodda):
-  from src.feature_extraction.preprocess import crop, preprocess
+  from src.feature_extraction.preprocess import crop, preprocess, read_image
+  frame = read_image("data/raw/.../rgb/004512.jpg")   # cv2.imread yerine (Türkçe karakterli yollar)
   roi = crop(frame, (x1, y1, x2, y2))
   gray = preprocess(roi, color_space="gray")        # (64, 64)    float32, 0-1
   hsv  = preprocess(roi, color_space="hsv")         # (64, 64, 3) float32, 0-1
@@ -31,6 +32,29 @@ DEFAULT_SIZE = (64, 64)                  # (genişlik, yükseklik)
 COLOR_SPACES = ("bgr", "gray", "hsv")
 # OpenCV'de 8 bit HSV: H 0-179, S 0-255, V 0-255 -> her kanal kendi en büyüğüne bölünür
 _HSV_SCALE = np.array([179.0, 255.0, 255.0], dtype=np.float32)
+
+
+def read_image(path, flags=cv2.IMREAD_UNCHANGED):
+    """
+    cv2.imread yerine kullanılır: Windows'ta cv2.imread, yolunda Türkçe vb. ASCII dışı
+    karakter olan dosyaları (ör. C:\\Users\\ADANAZLIKESKİ\\...) açamaz ve None döner.
+    Dosya önce Python ile okunur, sonra OpenCV'ye çözdürülür. Okunamazsa None döner.
+    """
+    try:
+        data = np.fromfile(str(path), dtype=np.uint8)
+    except OSError:
+        return None
+    if data.size == 0:
+        return None
+    return cv2.imdecode(data, flags)
+
+
+def write_image(path, img):
+    """cv2.imwrite yerine kullanılır (ASCII dışı karakterli yollar için). Başarılıysa True."""
+    ok, buf = cv2.imencode(Path(path).suffix or ".png", img)
+    if ok:
+        buf.tofile(str(path))
+    return ok
 
 
 def crop(image, box):
@@ -149,7 +173,7 @@ def main(argv=None):
     out_dir.mkdir(parents=True, exist_ok=True)
     size = tuple(args.size)
     for path in args.images:
-        img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        img = read_image(path)
         if img is None:
             print(f"Okunamadı: {path}")
             continue
@@ -158,7 +182,7 @@ def main(argv=None):
             print(f"{Path(path).name}: giriş {img.shape} -> {cs} {out.shape} {out.dtype} "
                   f"[{out.min():.2f}, {out.max():.2f}]")
         target = out_dir / f"{Path(path).stem}_check.png"
-        cv2.imwrite(str(target), _comparison(img, size))
+        write_image(target, _comparison(img, size))
         print(f"  -> {target}")
 
 
