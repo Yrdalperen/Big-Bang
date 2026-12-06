@@ -27,3 +27,5 @@ pip install -r requirements.txt
 - [Project Overview](docs/Project_Overview.md)
 - [Project Structure](docs/Project_Structure.md)
 - [Dataset Classes](docs/Dataset_Classes.md)
+- [Dataset Plan](docs/Dataset_Plan.md)
+- [Feature Extraction Methods](docs/Feature_Extraction_Methods.md)

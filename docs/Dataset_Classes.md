@@ -24,13 +24,13 @@ Park, Park yasak, Trafik ışığı uyarısı gibi diğer tabelalar **0 - Levha 
 
 ## CARLA'daki karşılıkları
 
-| Sınıf | Kaynak | CARLA adı |
+| Sınıf | CARLA nesnesi | Kutu kaynağı |
 |---|---|---|
-| Dur | Aktör | `traffic.stop` |
-| Yol Ver | Aktör | `traffic.yield` |
-| 30 | Aktör | `traffic.speed_limit.30` |
-| Yaya geçidi | Çevre nesnesi | `SM_Signal_CrossWalk*` |
-| Kasis | Çevre nesnesi | `SM_Signal_BumpAhead*` |
+| Dur | `BP_Stop*` (TrafficSigns parçası) | Plakanın kendi kutusu |
+| Yol Ver | `BP_Yield*` (TrafficSigns parçası) | Plakanın kendi kutusu |
+| 30 | `BP_SpeedLimit30*` (TrafficSigns parçası) | Plakanın kendi kutusu |
+| Yaya geçidi | `SM_Signal_CrossWalk*` (Static, tek parça) | Kutunun üst kısmı (yükseklik = genişlik) |
+| Kasis | `SM_Signal_BumpAhead*` (Static, tek parça) | Kutunun üst kısmı (yükseklik = genişlik x 0.87) |
 
 ## Eğitim / test ayrımı
 Tabela bazında: bir fiziksel tabelanın bütün kareleri ya eğitimde ya testte.
