@@ -232,7 +232,6 @@ def main(argv=None):
         K = build_K(IMG_W, IMG_H, FOV)
 
         # --- Oturum bilgileri: bu veri hangi ayarlarla üretildi? ---
-                # --- Oturum bilgileri: bu veri hangi ayarlarla üretildi? ---
         meta = {
             "map": args.map, "spawn": args.spawn, "seed": args.seed,
             "weather": args.weather, "motion_blur": args.blur, "traffic": 0,
