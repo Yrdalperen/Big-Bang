@@ -12,7 +12,8 @@ Komutlar:
   map      Haritayı yükler, yolları ve başlangıç noktalarını çizer
   weather  Autopilot araçla canlı kamera, hava durumunu klavyeden değiştir
   signs    Haritalardaki trafik levhalarını listeler (Faz 0)
-collect  Town15'te araç sürer, kamera görüntülerini kaydeder (Faz 1)
+  collect  Town15'te araç sürer, kamera görüntülerini kaydeder (Faz 1)
+  coverage Hangi levhalar görüldü, eksikler için hangi noktalardan çekilmeli
   
 
 Yeni bir faz eklendikçe (veri toplama, eğitim, canlı tespit...) buraya
@@ -27,6 +28,9 @@ COMMANDS = {
     "weather": ("src.simulation.weather_tester",     "Hava durumu test aracı"),
     "signs":   ("src.simulation.list_traffic_signs", "Levha envanteri (Faz 0)"),
     "collect": ("src.simulation.collect_data",       "Veri toplama (Faz 1)"),
+    "routes":  ("src.simulation.find_routes",        "Levha sınıfı için başlangıç noktası arar (Faz 1)"),
+    "coverage":("src.simulation.coverage",           "Levha kapsama ölçümü ve çekim planı (Faz 1)"),
+    "tojpg":   ("src.simulation.to_jpg",             "PNG oturumlarını JPEG'e çevirir (tek seferlik)"),
 }
 
 
