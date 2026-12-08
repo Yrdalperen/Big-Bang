@@ -1,3 +1,5 @@
 carla==0.9.16
 numpy
 opencv-python
+scikit-learn
+joblib
