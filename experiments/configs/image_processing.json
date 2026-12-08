@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "source": "Temel set (ClearNoon b0), key'e göre ayrılmış ayar levhalarıyla, bütün karede ölçüldü. Gerekçeler: image_processing_rationale.md",
+  "source": "split_v1.json train + val levhalarıyla, bütün karede ölçüldü (Temel set + 5 hava/blur seti). Gerekçeler: image_processing_rationale.md",
 
   "color_masks": {
     "red": {
@@ -11,7 +11,7 @@
     },
     "blue": {
       "classes": ["yaya_gecidi"],
-      "h_ranges": [[100, 129]],
+      "h_ranges": [[100, 135]],
       "s_min": 40,
       "v_min": 80
     }
@@ -34,7 +34,7 @@
       "close_kernel_shape": "rect"
     },
     "mser": {
-      "delta": 5,
+      "delta": 3,
       "min_area": 60,
       "max_area": 50000
     },

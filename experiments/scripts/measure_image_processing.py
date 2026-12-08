@@ -2,7 +2,8 @@
 Gerekçeler ve sonuç tabloları: experiments/configs/image_processing_rationale.md
 
 Her bölüm, gerekçeler dosyasındaki bir tabloyu üretir.
-Sadece AYAR (train) levhaları ölçülür. Test levhalarına bakılmaz.
+Sadece AYAR levhaları ölçülür: ortak ayrımın (experiments/configs/split_v1.json) train + val
+levhaları. Test levhalarına bakılmaz.
 
 Ölçüt, "bulunabilir": maske ya da aday yöntemi BÜTÜN KAREYE uygulanır, çıkan bölgelerin
 sınır kutuları alınır. Kutulardan biri levhanın etiket kutusuyla IoU >= 0,5 veriyorsa levha
@@ -12,6 +13,7 @@ Kullanım (repo kökünden):
   .venv\\Scripts\\python.exe experiments/scripts/measure_image_processing.py <bölüm> [--step N]
 
 Bölümler:
+  compare_colors tartışmalı renk seçenekleri yan yana (kaçan + karede aday), --set ile her havada
   red_sv         kırmızı maske, S ve V eşikleri          [isteğe bağlı: --s 30,40 ile S listesi]
   red_h          kırmızı maske, H sınırları
   blue           mavi maske, S/V (iki birleştirme yöntemi) ve H
@@ -20,8 +22,9 @@ Bölümler:
   hiz30_gray     30 levhası, gri maske ayarı
   hiz30_edge     30 levhası, kenar (Canny) ayarı
   hiz30_mser     30 levhası, MSER ayarı                  (gerekçelerde --step 2)
-  hiz30_union    30 levhası, üç yöntemin birleşimi       (gerekçelerde --step 2)
+  hiz30_union    30 levhası, üç yöntemin birleşimi
 
+--set AD: veri seti (varsayılan ClearNoon_b0 = Temel set). Ör. ClearSunset_b0, ClearNoon_b0.45.
 --step N: her oturumda her N. kareyi kullanır (varsayılan 1 = hepsi). Yavaş bölümleri kısaltmak için.
 
 Tablolardaki sütunlar:
@@ -49,10 +52,13 @@ sys.path.insert(0, str(ROOT))
 from src.feature_extraction.preprocess import read_image  # noqa: E402
 
 RAW_DIR = ROOT / "data" / "raw"
-SPLIT_FILE = ROOT / "experiments" / "configs" / "levha_ayrimi.json"
-TRAIN_KEYS = set(json.loads(SPLIT_FILE.read_text(encoding="utf-8"))["ayar"])
+SPLIT_FILE = ROOT / "experiments" / "configs" / "split_v1.json"
+# Ayar levhaları = train + val (test sadece en sonda, bir kez kullanılır)
+TRAIN_KEYS = {key for key, part in json.loads(SPLIT_FILE.read_text(encoding="utf-8"))["keys"].items()
+              if part in ("train", "val")}
 
 RED_CLASSES = ("dur", "yol_ver", "kasis")
+DATA_SET = "ClearNoon_b0"  # --set ile değiştirilir (ör. ClearSunset_b0, ClearNoon_b0.45)
 
 
 # ---------------------------------------------------------------- ortak yardımcılar
@@ -68,7 +74,7 @@ def iou(a, b):
 
 def frames(classes, step=1):
     """Temel setteki kareleri, içlerindeki istenen sınıflardan AYAR levhalarıyla birlikte verir."""
-    for session in sorted(RAW_DIR.glob("*_ClearNoon_b0_*")):
+    for session in sorted(RAW_DIR.glob(f"*_{DATA_SET}_*")):
         for label_file in sorted((session / "labels").glob("*.json"))[::step]:
             signs = [s for s in json.loads(label_file.read_text(encoding="utf-8"))["signs"]
                      if s["name"] in classes and s["key"] in TRAIN_KEYS]
@@ -236,9 +242,9 @@ def hiz30_sweep(section, step):
 def hiz30_union(step):
     # (kenar: blur, canny_low, canny_high, close), MSER delta, (gri: s_max, v_min)
     param_sets = {
-        "ayarsız  : kenar(5,50,150,3) mser(d5) gri(S<=40,V>=100)": ((5, 50, 150, 3), 5, (40, 100)),
-        "SEÇİLEN  : kenar(3,50,150,3) mser(d5) gri(S<=20,V>=100)": ((3, 50, 150, 3), 5, (20, 100)),
-        "alternatif: kenar(3,50,150,3) mser(d3) gri(S<=20,V>=100)": ((3, 50, 150, 3), 3, (20, 100)),
+        "ayarsız   : kenar(5,50,150,3) mser(d5) gri(S<=40,V>=100)": ((5, 50, 150, 3), 5, (40, 100)),
+        "2. seçenek: kenar(3,50,150,3) mser(d5) gri(S<=20,V>=100)": ((3, 50, 150, 3), 5, (20, 100)),
+        "SEÇİLEN   : kenar(3,50,150,3) mser(d3) gri(S<=20,V>=100)": ((3, 50, 150, 3), 3, (20, 100)),
         "alternatif: kenar(3,50,150,3) mser(d5) gri(S<=30,V>=120)": ((3, 50, 150, 3), 5, (30, 120)),
     }
     msers = {d: cv2.MSER_create(delta=d, min_area=60, max_area=50000) for d in (3, 5)}
@@ -266,6 +272,45 @@ def hiz30_union(step):
 
 
 # ---------------------------------------------------------------- bölümler
+
+def compare_colors():
+    """Tartışmalı renk seçeneklerini yan yana ölçer: kaçan görünme sayısı + karede aday sayısı.
+    Hava koşullarını karşılaştırmak için --set ile farklı setlerde çalıştırılır."""
+    red_opts = [("S40 V80 H<=9|>=170", 40, 80, 9, 170), ("S50 V80 H<=9|>=170", 50, 80, 9, 170),
+                ("S40 V80 H<=6|>=170", 40, 80, 6, 170)]
+    blue_opts = [("H 100-129", 100, 129), ("H 100-135", 100, 135)]
+    found = {o[0]: [0, 0] for o in red_opts + blue_opts}
+    cand = {o[0]: 0 for o in red_opts + blue_opts}
+    n_red = n_blue = 0
+    for img, signs in frames(RED_CLASSES + ("yaya_gecidi",)):
+        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+        reds = [x for x in signs if x["name"] in RED_CLASSES]
+        blues = [x for x in signs if x["name"] == "yaya_gecidi"]
+        if reds:
+            n_red += 1
+            for name, s, v, a, b in red_opts:
+                boxes = component_boxes(red_mask(hsv, s, v, a, b))
+                cand[name] += count_candidates(boxes)
+                for x in reds:
+                    found[name][0] += 1
+                    found[name][1] += best_match(boxes, x["box"])[0] >= 0.5
+        if blues:
+            n_blue += 1
+            for name, a, b in blue_opts:
+                boxes = component_boxes(blue_mask(hsv, 40, 80, a, b))
+                groups = group_boxes([g for g in boxes if (g[2] - g[0]) * (g[3] - g[1]) >= 6], alpha=0.5)
+                cand[name] += count_candidates(groups)
+                for x in blues:
+                    found[name][0] += 1
+                    found[name][1] += max([iou(g, x["box"]) for g in groups] + [0]) >= 0.5
+    print(f"=== Renk seçenekleri - set {DATA_SET} (AYAR levhaları; kırmızılı {n_red} kare, mavili {n_blue} kare) ===")
+    print(f"{'seçenek':<22}| görünme | bulunan | kaçan | bulunabilir | karede aday")
+    for o in red_opts + blue_opts:
+        t, f = found[o[0]]
+        nf = n_red if o in red_opts else n_blue
+        print(f"{o[0]:<22}| {t:7d} | {f:7d} | {t - f:5d} | %{100 * f / max(t, 1):5.1f}      | {cand[o[0]] / max(nf, 1):8.1f}")
+    print()
+
 
 RED_GROUPS = [(c, b) for c in RED_CLASSES for b in ("buyuk", "kucuk")]
 YAYA_GROUPS = [("yaya", "buyuk"), ("yaya", "kucuk")]
@@ -299,7 +344,7 @@ def red_h():
 
 def blue():
     options = [(s, v) for s in (30, 40, 50, 60, 80) for v in (60, 80)]
-    h_options = [(100, 124), (100, 129), (100, 135)]
+    h_options = [(100, 124), (100, 129), (100, 135), (95, 129), (95, 135)]
     with_label, without_label = {}, {}
     for img, signs in frames(("yaya_gecidi",)):
         hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
@@ -312,11 +357,15 @@ def blue():
                 count(without_label, ((s, v), "yaya", size_class(x["box"])), d, 0, x["box"])
         for a, b in h_options:
             boxes = component_boxes(blue_mask(hsv, 40, 80, a, b))
+            groups = group_boxes([g for g in boxes if (g[2] - g[0]) * (g[3] - g[1]) >= 6], alpha=0.5)
             for x in signs:
                 count(with_label, ((a, b), "yaya", size_class(x["box"])), merge_by_label(boxes, x["box"]), 0, x["box"])
+                d = max([iou(g, x["box"]) for g in groups] + [0])
+                count(without_label, ((a, b), "yaya", size_class(x["box"])), d, 0, x["box"])
     table("Mavi maske - (S_min, V_min), parçalar ETİKETLE birleştirilmiş (üst sınır)", options, with_label, YAYA_GROUPS, show_merge_loss=False)
     table("Mavi maske - (S_min, V_min), parçalar ETİKETSİZ gruplanmış (alfa=0,5)", options, without_label, YAYA_GROUPS, show_merge_loss=False)
-    table("Mavi maske - (H alt, H üst), S>=40 V>=80, etiketle birleştirilmiş", h_options, with_label, YAYA_GROUPS, show_merge_loss=False)
+    table("Mavi maske - (H alt, H üst), S>=40 V>=80, etiketle birleştirilmiş (üst sınır)", h_options, with_label, YAYA_GROUPS, show_merge_loss=False)
+    table("Mavi maske - (H alt, H üst), S>=40 V>=80, ETİKETSİZ gruplanmış (alfa=0,5)", h_options, without_label, YAYA_GROUPS, show_merge_loss=False)
 
 
 def morphology():
@@ -379,12 +428,16 @@ def corners():
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Görüntü işleme parametre ölçümleri (sadece AYAR levhaları)")
-    p.add_argument("section", choices=["red_sv", "red_h", "blue", "morphology", "corners",
+    p.add_argument("section", choices=["compare_colors", "red_sv", "red_h", "blue", "morphology", "corners",
                                        "hiz30_gray", "hiz30_edge", "hiz30_mser", "hiz30_union"])
     p.add_argument("--step", type=int, default=1, help="her N. kareyi kullan (varsayılan 1)")
     p.add_argument("--s", default="30,40,50,60", help="red_sv için S listesi, ör. 30,40")
+    p.add_argument("--set", default="ClearNoon_b0", help="veri seti, ör. ClearSunset_b0, CloudyNoon_b0, ClearNoon_b0.45")
     a = p.parse_args()
-    if a.section == "red_sv":
+    DATA_SET = a.set
+    if a.section == "compare_colors":
+        compare_colors()
+    elif a.section == "red_sv":
         red_sv(tuple(int(q) for q in a.s.split(",")))
     elif a.section == "red_h":
         red_h()
