@@ -394,6 +394,38 @@ Bu parametreler örnek niteliğindedir ve deneysel çalışmalar sonucunda deği
 - Parametrelere bağlı olarak yüksek boyutlu özellik vektörleri oluşturabilir.
 - Gri seviyeli kullanımda renk bilgisini doğrudan temsil etmez.
 
+### 4.6. Projedeki Uygulama (`src/feature_extraction/hog.py`)
+
+Kullanılan parametreler (kodda `HOG_PARAMS`):
+
+| Parametre | Değer |
+|---|---|
+| Giriş | Kesit → `preprocess(..., color_space="gray")` ile 64 x 64 gri |
+| Gradyan | `[-1, 0, 1]` filtresi (yatay ve dikey), kenarda komşu piksel tekrarı |
+| Hücre boyutu | 8 x 8 piksel → 8 x 8 = 64 hücre |
+| Blok boyutu | 2 x 2 hücre (16 x 16 piksel) |
+| Blok adımı | 1 hücre (8 piksel) → 7 x 7 = 49 blok |
+| Yön sayısı | 9 kutu, 0–180 derece (işaretsiz gradyan, kutu genişliği 20°) |
+| Oylama | Her pikselin büyüklüğü en yakın iki yön kutusuna doğrusal paylaştırılır |
+| Blok normalizasyonu | L2-Hys: L2 → 0.2'de kırpma → tekrar L2 |
+| **Vektör uzunluğu** | **7 x 7 x (2 x 2 x 9) = 1764**, `float32` |
+
+```python
+from src.feature_extraction.hog import extract_hog, extract_hog_batch
+vec = extract_hog(crop)                  # (1764,) float32, herhangi boyutta BGR/BGRA/gri kesit
+X = extract_hog_batch([crop1, crop2])    # (2, 1764) -> sınıflandırıcıya X olarak
+```
+
+Görselleştirme: `python -m src.feature_extraction.hog levha.png` → `experiments/results/hog/` altına *giriş | 64x64 gri | HOG* görseli yazar.
+
+**Not:** OpenCV 5'te `cv2.HOGDescriptor` ana paketten çıkarıldı (`requirements.txt`'te `opencv-python` sürümü sabit değil) ve scikit-image kurulu değil. Bu yüzden HOG, ek paket gerektirmeden NumPy ile yazıldı.
+
+**Test (433 test kesiti, 5 sınıf):** Hepsi 1764 uzunlukta vektör verdi, NaN yok, değerler 0–0.78 arası, her blok normu ≤ 1. Kesit başına ~0.7 ms. Yapay görüntülerle yön kontrolü yapıldı (dikey kenar → 0°/180° kutuları, yatay kenar → 90° kutusu).
+
+**Örnek görselleştirme:** `experiments/results/hog/hog_ornekler.png` (her sınıftan bir kesit). Dur'da sekizgen kenarı ve harf dikeyleri, 30'da rakam kıvrımları, üçgenlerde kenar yönleri (Yol Ver ters, Kasis ve Yaya düz) açıkça görülüyor.
+
+**Gözlem:** Gri dönüşümde kırmızı zemin ile beyaz yazı arasındaki fark azalıyor (Yol Ver'deki "YIELD" yazısı zayıf çıkıyor). Renk bilgisi HSV histogramından gelecek.
+
 ---
 
 ## 5. LBP (Local Binary Pattern)

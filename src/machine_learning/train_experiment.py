@@ -3,8 +3,8 @@ Eğitim / deney scripti (machine_learning modülü)
 
 Ne yapar?
   1) dataset_index'ten seçilen levha kutularını okur, kırpımı 64x64'e getirir.
-  2) Özellik çıkarır (şimdilik GEÇİCİ: OpenCV HOG ve/veya HSV histogramı).
-     Özellik arkadaşın fonksiyonu gelince sadece `extract_features` değişecek.
+  2) Özellik çıkarır: HOG (src/feature_extraction/hog.py) ve/veya HSV histogramı
+     (HSV şimdilik GEÇİCİ; özellik fonksiyonu gelince sadece `extract_features` değişecek).
   3) Seçilen algoritmayı (svm / rf / knn) levha(key)-gruplu çapraz doğrulama ile
      train+val üzerinde dener. Aynı levha hem eğitimde hem doğrulamada olmaz.
   4) --final verilirse train+val ile eğitip TEST'te SADECE BİR KEZ ölçer.
@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from src.feature_extraction.hog import extract_hog
 from src.machine_learning.base_classifier import SINIF_ADLARI
 from src.machine_learning.dataset_index import (RAW_DIR, SPLIT_FILE, build_index,
                                                 load_crop, load_split, select)
@@ -29,36 +30,11 @@ RESULTS_DIR = Path("experiments/results")
 
 
 # --------------------------------------------------------------------------
-# Özellikler (GEÇİCİ: feature-extraction arkadaşının fonksiyonu gelince değişir)
+# Özellikler
+#   hog: src/feature_extraction/hog.py (kalıcı, 1764 boyut, parametreler
+#        docs/Feature_Extraction_Methods.md 4.6'da)
+#   hsv: GEÇİCİ (feature-extraction'daki HSV histogramı gelince değişir)
 # --------------------------------------------------------------------------
-def _hog(bgr64, cell=8, block=2, bins=9):
-    """Saf numpy HOG (OpenCV 5'te HOGDescriptor kalktığı için kendimiz yazdık).
-    64x64 gri -> 8x8'lik hücreler, 2x2 hücrelik bloklar, 9 yön = 1764 boyut."""
-    import cv2
-    g = cv2.cvtColor(bgr64, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    gx = np.zeros_like(g)
-    gy = np.zeros_like(g)
-    gx[:, 1:-1] = g[:, 2:] - g[:, :-2]
-    gy[1:-1, :] = g[2:, :] - g[:-2, :]
-    mag = np.hypot(gx, gy)
-    ang = (np.arctan2(gy, gx) * 180.0 / np.pi) % 180.0
-    pos = ang / (180.0 / bins)
-    b0 = np.floor(pos).astype(int) % bins
-    w1 = pos - np.floor(pos)
-    b1 = (b0 + 1) % bins
-    n = g.shape[0] // cell
-    hist = np.zeros((n, n, bins), np.float32)
-    for b in range(bins):
-        c = mag * (1 - w1) * (b0 == b) + mag * w1 * (b1 == b)
-        hist[:, :, b] = c.reshape(n, cell, n, cell).sum(axis=(1, 3))
-    out = []
-    for i in range(n - block + 1):
-        for j in range(n - block + 1):
-            v = hist[i:i + block, j:j + block].ravel()
-            out.append(v / np.sqrt((v ** 2).sum() + 1e-6))
-    return np.concatenate(out)
-
-
 def _hsv_hist(bgr64, bins=32):
     import cv2
     hsv = cv2.cvtColor(bgr64, cv2.COLOR_BGR2HSV)
@@ -72,7 +48,11 @@ def extract_features(bgr_crop, names):
     img = cv2.resize(bgr_crop, SIZE, interpolation=cv2.INTER_AREA)
     parts = []
     for n in names:
-        parts.append({"hog": _hog, "hsv": _hsv_hist}[n](img))
+        if n == "hog":
+            # Ham kırpım verilir: extract_hog 64x64'e kendisi getirir (preprocess)
+            parts.append(extract_hog(bgr_crop))
+        else:
+            parts.append({"hsv": _hsv_hist}[n](img))
     return np.concatenate(parts).astype(np.float32)
 
 
