@@ -57,7 +57,8 @@ def extract_features(bgr_crop, names):
 
 
 def build_xy(rows, names, raw_dir):
-    X, y, g = [], [], []
+    """(X, y, gruplar, kullanılan_satırlar) döner. Okunamayan kırpımlar atlanır."""
+    X, y, g, used = [], [], [], []
     for i, r in enumerate(rows):
         crop = load_crop(r, raw_dir)
         if crop is None:
@@ -65,9 +66,10 @@ def build_xy(rows, names, raw_dir):
         X.append(extract_features(crop, names))
         y.append(r["cls"])
         g.append(r["key"])
+        used.append(r)
         if (i + 1) % 2000 == 0:
             print(f"  {i + 1}/{len(rows)} kutu işlendi")
-    return np.array(X), np.array(y), np.array(g)
+    return np.array(X), np.array(y), np.array(g), used
 
 
 def make_model(algo):
@@ -91,14 +93,48 @@ def report(y_true, y_pred):
     return acc, f1
 
 
+def per_condition(used, y_true, y_pred):
+    """Hava/blur koşulu başına ayrı doğruluk ve makro-F1 tablosu."""
+    from sklearn.metrics import accuracy_score, f1_score
+    keys = sorted({(r["weather"], r["blur"]) for r in used})
+    print(f"{'koşul':28s}{'kutu':>7s}{'doğruluk':>10s}{'makro-F1':>10s}")
+    out = {}
+    for w, b in keys:
+        idx = [i for i, r in enumerate(used) if r["weather"] == w and r["blur"] == b]
+        yt, yp = y_true[idx], y_pred[idx]
+        acc = accuracy_score(yt, yp)
+        f1 = f1_score(yt, yp, average="macro")
+        print(f"{f'{w} (blur {b:g})':28s}{len(idx):7d}{acc:10.3f}{f1:10.3f}")
+        out[f"{w}_b{b:g}"] = {"n": len(idx), "acc": acc, "macro_f1": f1}
+    return out
+
+
+def tag_of(args):
+    w = "tum" if not args.weather else "-".join(args.weather)
+    b = "hepsi" if args.blur is None else f"b{args.blur:g}"
+    t = f"{args.algo}_{'-'.join(args.features)}_{w}_{b}"
+    if args.eval_weather or args.eval_blur is not None:
+        ew = "tum" if not args.eval_weather else "-".join(args.eval_weather)
+        eb = "hepsi" if args.eval_blur is None else f"b{args.eval_blur:g}"
+        t += f"_val-{ew}_{eb}"
+    return t
+
+
 def main(argv=None):
-    p = argparse.ArgumentParser(description="Levha-gruplu CV ile deney")
+    p = argparse.ArgumentParser(description="Levha-gruplu CV / koşullar arası deney")
     p.add_argument("--algo", choices=["svm", "rf", "knn"], default="svm")
     p.add_argument("--features", nargs="+", choices=["hog", "hsv"], default=["hog"])
-    p.add_argument("--weather", nargs="+", default=None, help="örn. ClearNoon CloudyNoon")
-    p.add_argument("--blur", type=float, default=None, help="0 ya da 0.45")
+    p.add_argument("--weather", nargs="+", default=None,
+                   help="EĞİTİM hava koşulu/koşulları, örn. ClearNoon CloudyNoon (boş: hepsi)")
+    p.add_argument("--blur", type=float, default=None, help="EĞİTİM blur değeri: 0 ya da 0.45 (boş: hepsi)")
+    p.add_argument("--eval-weather", nargs="+", default=None,
+                   help="Koşullar arası mod: VAL parçasında bu hava koşulunda ölç")
+    p.add_argument("--eval-blur", type=float, default=None,
+                   help="Koşullar arası mod: VAL parçasında bu blur değerinde ölç")
+    p.add_argument("--test-weather", nargs="+", default=None,
+                   help="--final'da test için hava (varsayılan: --weather ile aynı)")
     p.add_argument("--test-blur", type=float, default=None,
-                   help="--final'da test için farklı blur (varsayılan: --blur ile aynı)")
+                   help="--final'da test için blur (varsayılan: --blur ile aynı)")
     p.add_argument("--min-side", type=int, default=None, help="çok küçük kutuları ele (piksel)")
     p.add_argument("--folds", type=int, default=5)
     p.add_argument("--final", action="store_true", help="train+val ile eğit, TEST'te bir kez ölç")
@@ -108,7 +144,33 @@ def main(argv=None):
 
     rows = build_index(args.raw)
     split = load_split(args.split_file)
+    result = {"algo": args.algo, "features": args.features, "weather": args.weather, "blur": args.blur}
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
+    # ---------------- Koşullar arası mod (TEST'e dokunmaz) ----------------
+    if args.eval_weather or args.eval_blur is not None:
+        tr_rows = select(rows, split, "train", args.weather, args.blur, args.min_side)
+        ev_rows = select(rows, split, "val", args.eval_weather, args.eval_blur, args.min_side)
+        print(f"Eğitim (train) kutu: {len(tr_rows)}   Ölçüm (val) kutu: {len(ev_rows)}")
+        if not tr_rows or not ev_rows:
+            raise SystemExit("Seçime uyan kutu yok (filtreleri kontrol et).")
+        print("Özellikler çıkarılıyor...")
+        X, y, _, _ = build_xy(tr_rows, args.features, args.raw)
+        Xe, ye, _, used = build_xy(ev_rows, args.features, args.raw)
+        m = make_model(args.algo).fit(X, y)
+        pred = m.predict(Xe)
+        print("\n=== Koşullar arası ölçüm (VAL) ===")
+        acc, f1 = report(ye, pred)
+        print(f"Doğruluk: {acc:.3f}   Makro-F1: {f1:.3f}")
+        result.update({"mode": "cross", "eval_weather": args.eval_weather,
+                       "eval_blur": args.eval_blur, "val_acc": acc, "val_macro_f1": f1})
+        result["by_condition"] = per_condition(used, ye, pred)
+        out = RESULTS_DIR / f"{tag_of(args)}.json"
+        out.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+        print(f"Sonuç yazıldı: {out}")
+        return
+
+    # ---------------- Levha-gruplu çapraz doğrulama ----------------
     dev_rows = (select(rows, split, "train", args.weather, args.blur, args.min_side)
                 + select(rows, split, "val", args.weather, args.blur, args.min_side))
     print(f"Geliştirme (train+val) kutu sayısı: {len(dev_rows)}")
@@ -116,38 +178,39 @@ def main(argv=None):
         raise SystemExit("Seçime uyan kutu yok (filtreleri kontrol et).")
 
     print("Özellikler çıkarılıyor...")
-    X, y, g = build_xy(dev_rows, args.features, args.raw)
+    X, y, g, used = build_xy(dev_rows, args.features, args.raw)
     print(f"X boyutu: {X.shape}")
 
-    # --- Levha-gruplu çapraz doğrulama ---
     from sklearn.model_selection import StratifiedGroupKFold
     cv = StratifiedGroupKFold(n_splits=args.folds, shuffle=True, random_state=42)
-    y_all, p_all = [], []
+    oof = np.zeros_like(y)  # her kutunun, kendisi eğitimde yokken alınan tahmini
     for k, (tr, va) in enumerate(cv.split(X, y, groups=g), 1):
         m = make_model(args.algo).fit(X[tr], y[tr])
-        pred = m.predict(X[va])
-        y_all.extend(y[va])
-        p_all.extend(pred)
+        oof[va] = m.predict(X[va])
         print(f"  kat {k}/{args.folds} bitti")
     print("\n=== Gruplu çapraz doğrulama (train+val) ===")
-    acc, f1 = report(np.array(y_all), np.array(p_all))
+    acc, f1 = report(y, oof)
     print(f"Doğruluk: {acc:.3f}   Makro-F1: {f1:.3f}")
-    result = {"algo": args.algo, "features": args.features, "weather": args.weather,
-              "blur": args.blur, "cv_acc": acc, "cv_macro_f1": f1}
+    print("\n--- Koşul bazında ---")
+    result.update({"mode": "cv", "cv_acc": acc, "cv_macro_f1": f1,
+                   "by_condition": per_condition(used, y, oof)})
 
-    # --- Test (sadece --final ile, en son) ---
+    # ---------------- Test (sadece --final ile, en son) ----------------
     if args.final:
+        tw = args.weather if args.test_weather is None else args.test_weather
         tb = args.blur if args.test_blur is None else args.test_blur
-        test_rows = select(rows, split, "test", args.weather, tb, args.min_side)
-        Xt, yt, _ = build_xy(test_rows, args.features, args.raw)
+        test_rows = select(rows, split, "test", tw, tb, args.min_side)
+        Xt, yt, _, tused = build_xy(test_rows, args.features, args.raw)
         m = make_model(args.algo).fit(X, y)
+        pt = m.predict(Xt)
         print("\n=== TEST ===")
-        tacc, tf1 = report(yt, m.predict(Xt))
+        tacc, tf1 = report(yt, pt)
         print(f"Doğruluk: {tacc:.3f}   Makro-F1: {tf1:.3f}")
-        result.update({"test_blur": tb, "test_acc": tacc, "test_macro_f1": tf1})
+        print("\n--- Test, koşul bazında ---")
+        result.update({"test_weather": tw, "test_blur": tb, "test_acc": tacc,
+                       "test_macro_f1": tf1, "test_by_condition": per_condition(tused, yt, pt)})
 
-    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
-    out = RESULTS_DIR / f"{args.algo}_{'-'.join(args.features)}.json"
+    out = RESULTS_DIR / f"{tag_of(args)}.json"
     out.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"Sonuç yazıldı: {out}")
 

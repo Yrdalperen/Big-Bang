@@ -122,10 +122,37 @@ def make_split(rows, seed=42, test_size=0.20, val_size=0.15):
     return split
 
 
-def save_split(split, path=SPLIT_FILE, seed=42):
+def extend_split(rows, split, seed=42, test_size=0.20, val_size=0.15):
+    """Var olan bölmeyi KORUYARAK sadece yeni levhaları (key) ekler.
+
+    Eski levhaların ataması asla değişmez (arkadaşların eski ölçümleri bozulmasın).
+    Yeni levhalar sınıf bazında karıştırılıp test/val/train'e yaklaşık aynı
+    oranlarla dağıtılır. (Önceki sınıf oranlarına bakıp telafi etmez; basit tutuldu.)
+    """
+    import random
+
+    key_cls = {}
+    for r in rows:
+        if key_cls.setdefault(r["key"], r["cls"]) != r["cls"]:
+            raise ValueError(f"Aynı key iki farklı sınıfta: {r['key']}")
+
+    yeni = sorted(k for k in key_cls if k not in split)
+    rng = random.Random(seed)
+    out = dict(split)
+    for cls in sorted({key_cls[k] for k in yeni}):
+        ks = [k for k in yeni if key_cls[k] == cls]
+        rng.shuffle(ks)
+        n_test = round(len(ks) * test_size)
+        n_val = round(len(ks) * val_size)
+        for i, k in enumerate(ks):
+            out[k] = "test" if i < n_test else ("val" if i < n_test + n_val else "train")
+    return out
+
+
+def save_split(split, path=SPLIT_FILE, seed=42, version=1):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"version": 1, "seed": seed, "n_keys": len(split), "keys": split}
+    payload = {"version": version, "seed": seed, "n_keys": len(split), "keys": split}
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
@@ -214,6 +241,8 @@ def main(argv=None):
     parser.add_argument("--split-file", default=str(SPLIT_FILE))
     parser.add_argument("--new-split", action="store_true",
                         help="Var olan bölme dosyasını YOK SAY ve yenisini yaz (dikkat: ekibin ortak bölmesi değişir)")
+    parser.add_argument("--extend", action="store_true",
+                        help="Var olan bölmeyi koru, sadece yeni levhaları ekle ve dosyayı güncelle (version 2)")
     args = parser.parse_args(argv)
 
     print("Etiketler okunuyor...")
@@ -228,8 +257,14 @@ def main(argv=None):
         split = load_split(split_path)
         print(f"Var olan bölme kullanılıyor: {split_path}")
         yeni = check_no_leak(rows, split)
-        if yeni:
-            print(f"UYARI: Bölmede olmayan {len(yeni)} yeni levha var (veri güncellenmiş olabilir).")
+        if yeni and args.extend:
+            split = extend_split(rows, split, seed=args.seed)
+            save_split(split, split_path, seed=args.seed, version=2)
+            check_no_leak(rows, split)
+            print(f"Bölme genişletildi: {len(yeni)} yeni levha eklendi, eskilerin ataması değişmedi.")
+        elif yeni:
+            print(f"UYARI: Bölmede olmayan {len(yeni)} yeni levha var. "
+                  "Eklemek için --extend ile tekrar çalıştır.")
     else:
         split = make_split(rows, seed=args.seed)
         save_split(split, split_path, seed=args.seed)
