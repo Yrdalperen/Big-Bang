@@ -1,44 +1,44 @@
 {
-  "surum": 1,
-  "kaynak": "Temel set (ClearNoon b0), key'e göre ayrılmış ayar levhalarıyla, bütün karede ölçüldü. Gerekçeler: image_processing_gerekceler.md",
+  "version": 1,
+  "source": "Temel set (ClearNoon b0), key'e göre ayrılmış ayar levhalarıyla, bütün karede ölçüldü. Gerekçeler: image_processing_rationale.md",
 
-  "renk_maskeleri": {
-    "kirmizi": {
-      "siniflar": ["dur", "yol_ver", "kasis"],
-      "h_araliklari": [[0, 9], [170, 179]],
+  "color_masks": {
+    "red": {
+      "classes": ["dur", "yol_ver", "kasis"],
+      "h_ranges": [[0, 9], [170, 179]],
       "s_min": 40,
       "v_min": 80
     },
-    "mavi": {
-      "siniflar": ["yaya_gecidi"],
-      "h_araliklari": [[100, 129]],
+    "blue": {
+      "classes": ["yaya_gecidi"],
+      "h_ranges": [[100, 129]],
       "s_min": 40,
       "v_min": 80
     }
   },
 
-  "morfoloji": {
-    "kullan": false,
-    "islem": "acma",
-    "cekirdek_boyutu": 3,
-    "cekirdek_sekli": "elips"
+  "morphology": {
+    "enabled": false,
+    "operation": "open",
+    "kernel_size": 3,
+    "kernel_shape": "ellipse"
   },
 
-  "hiz_30_adaylari": {
-    "yontemler": ["kenar", "mser", "gri_maske"],
-    "kenar": {
-      "blur_cekirdek": 3,
-      "canny_alt": 50,
-      "canny_ust": 150,
-      "kapama_cekirdek": 3,
-      "kapama_cekirdek_sekli": "kare"
+  "hiz_30_candidates": {
+    "methods": ["edge", "mser", "gray_mask"],
+    "edge": {
+      "blur_kernel": 3,
+      "canny_low": 50,
+      "canny_high": 150,
+      "close_kernel": 3,
+      "close_kernel_shape": "rect"
     },
     "mser": {
       "delta": 5,
-      "min_alan": 60,
-      "max_alan": 50000
+      "min_area": 60,
+      "max_area": 50000
     },
-    "gri_maske": {
+    "gray_mask": {
       "s_max": 20,
       "v_min": 100
     }

@@ -31,7 +31,7 @@ IoU ≥ 0,5 veriyorsa levha "bulunabilir" sayılır.
 
 - Etiketler sadece sonucu kontrol etmek için kullanıldı. Tespit etiketlere bakmaz.
 - IoU 0,5 bir çalışma değeridir. Projenin değerlendirme eşiği farklıysa ölçümler onunla tekrarlanır.
-- Bütün tablolar `experiments/scripts/image_processing_olcum.py` ile üretildi. Her tablonun altında
+- Bütün tablolar `experiments/scripts/measure_image_processing.py` ile üretildi. Her tablonun altında
   onu üreten komut yazıyor.
 - Bu bir **aşama ölçümüdür:** "aday üretme aşaması levhayı yakalayabiliyor mu?" sorusunu cevaplar.
   Şekil kontrolü ve sınıflandırmadan sonraki uçtan uca başarı değildir.
@@ -40,15 +40,15 @@ IoU ≥ 0,5 veriyorsa levha "bulunabilir" sayılır.
 
 | Alan | Anlamı |
 |---|---|
-| `renk_maskeleri.*.h_araliklari` | Kabul edilen renk tonu (H) aralıkları. OpenCV'de H 0–179 arasıdır. |
-| `renk_maskeleri.*.s_min` | En düşük doygunluk (S). Altındaki pikseller grimsi sayılır, alınmaz. |
-| `renk_maskeleri.*.v_min` | En düşük parlaklık (V). Altındaki pikseller fazla karanlık sayılır, alınmaz. |
-| `renk_maskeleri.*.siniflar` | Bu maskenin aday ürettiği sınıflar. |
-| `morfoloji.kullan` | Maskeye açma/kapama uygulanıp uygulanmayacağı. Şu an `false`. |
-| `hiz_30_adaylari.yontemler` | 30 levhası için birlikte kullanılan aday yöntemleri. Adaylar birleştirilir. |
-| `hiz_30_adaylari.kenar` | Gri görüntü, Gauss bulanıklaştırma, Canny, kapama, kontur kutuları. |
-| `hiz_30_adaylari.mser` | Gri görüntüde MSER bölgeleri (`delta`, en küçük ve en büyük alan, piksel). |
-| `hiz_30_adaylari.gri_maske` | Düşük doygunluklu ve parlak pikseller (levhanın beyaz-gri zemini). |
+| `color_masks.*.h_ranges` | Kabul edilen renk tonu (H) aralıkları. OpenCV'de H 0–179 arasıdır. |
+| `color_masks.*.s_min` | En düşük doygunluk (S). Altındaki pikseller grimsi sayılır, alınmaz. |
+| `color_masks.*.v_min` | En düşük parlaklık (V). Altındaki pikseller fazla karanlık sayılır, alınmaz. |
+| `color_masks.*.classes` | Bu maskenin aday ürettiği sınıflar. |
+| `morphology.enabled` | Maskeye açma/kapama uygulanıp uygulanmayacağı. Şu an `false`. |
+| `hiz_30_candidates.methods` | 30 levhası için birlikte kullanılan aday yöntemleri. Adaylar birleştirilir. |
+| `hiz_30_candidates.edge` | Gri görüntü, Gauss bulanıklaştırma, Canny, kapama, kontur kutuları. |
+| `hiz_30_candidates.mser` | Gri görüntüde MSER bölgeleri (`delta`, en küçük ve en büyük alan, piksel). |
+| `hiz_30_candidates.gray_mask` | Düşük doygunluklu ve parlak pikseller (levhanın beyaz-gri zemini). |
 
 ## 3. Kırmızı maske (Dur, Yol Ver, Kasis)
 
@@ -68,7 +68,7 @@ IoU ≥ 0,5 veriyorsa levha "bulunabilir" sayılır.
 | 40 | 40 | %74,9 |
 | 40 | 120 | %72,3 |
 
-Kaynak: `python experiments/scripts/image_processing_olcum.py kirmizi_sv` (S 30–60 × V 40–120 tablosunun tamamı)
+Kaynak: `python experiments/scripts/measure_image_processing.py red_sv` (S 30–60 × V 40–120 tablosunun tamamı)
 
 - **Belirleyici olan V.** V düşük olunca (40) levha, çevresindeki koyu kırmızımsı bölgelerle
   (gölge, kahverengi zemin) birleşip tek büyük leke olur ve kutusu levhayı tutmaz.
@@ -89,7 +89,7 @@ Kaynak: `python experiments/scripts/image_processing_olcum.py kirmizi_sv` (S 30�
 | ≤ 12 veya ≥ 170 | %87,0 | 95 / 17 |
 | ≤ 9 veya ≥ 174 | %84,1 | 55 / 82 |
 
-Kaynak: `python experiments/scripts/image_processing_olcum.py kirmizi_h`
+Kaynak: `python experiments/scripts/measure_image_processing.py red_h`
 
 İlk dört seçenek arasındaki fark 0,3 puan, yani anlamlı değil. ≤ 9 seçildi, çünkü küçük (uzak)
 Dur levhalarında daha iyi (≤ 9'da %89, ≤ 6'da %85) ve daha az levha kaybediyor (21'e karşı 37).
@@ -113,7 +113,7 @@ Bu yüzden parçaların gruplanması gerekir. Bu adım koda sonra eklenecek. S e
 | 60 | %71,7 | %49,7 |
 | 80 | %56,5 | %32,5 |
 
-(V ≥ 80 ile.) Kaynak: `python experiments/scripts/image_processing_olcum.py mavi`
+(V ≥ 80 ile.) Kaynak: `python experiments/scripts/measure_image_processing.py blue`
 
 - **Etiketle birleştirme:** Etiket kutusuna değen parçalar birleştirildi. Tespit bunu yapamaz,
   sadece "gruplama kusursuz olsaydı" sınırını gösterir.
@@ -139,12 +139,12 @@ Kırmızı ve mavi maskeler birlikte:
 | açma 3×3 + kapama 3×3 | %84,3 |
 | açma 5×5 | %59,2 |
 
-Kaynak: `python experiments/scripts/image_processing_olcum.py morfoloji`
+Kaynak: `python experiments/scripts/measure_image_processing.py morphology`
 
 - Hiçbir seçenek sonucu iyileştirmiyor.
 - Açma küçük levhaları siliyor. 3×3 açma bile küçük yaya geçitlerini %76'dan %48'e düşürüyor
   (mavi parçalar ince üçgenler olduğu için).
-- JSON'daki `islem`, `cekirdek_boyutu` ve `cekirdek_sekli` alanları, `kullan: false` olduğu sürece
+- JSON'daki `operation`, `kernel_size` ve `kernel_shape` alanları, `enabled: false` olduğu sürece
   etkisizdir. İleride denenirse diye denenmiş en makul değerlerle duruyorlar.
 
 ## 6. 30 levhası adayları
@@ -163,7 +163,7 @@ yöntem birlikte kullanılıyor. Her biri farklı levhaları yakalıyor.
 | Kenar (Canny) | blur 5, 50/150: %67,6 · blur 5, 30/90: %67,9 · **blur 3, 50/150: %70,8** | blur 3, Canny 50/150, 3×3 kapama |
 | MSER | delta 8: %53,9 · **delta 5: %70,2** · delta 3: %78,7 | delta 5 (gerekçe aşağıda) |
 
-Kaynak: `python experiments/scripts/image_processing_olcum.py otuz_gri`, `python experiments/scripts/image_processing_olcum.py otuz_kenar`, `python experiments/scripts/image_processing_olcum.py otuz_mser --adim 2`
+Kaynak: `python experiments/scripts/measure_image_processing.py hiz30_gray`, `python experiments/scripts/measure_image_processing.py hiz30_edge`, `python experiments/scripts/measure_image_processing.py hiz30_mser --step 2`
 
 - Kenar yönteminde seçilen ayar, denenen 16 seçeneğin en iyisi. Daha yüksek Canny eşikleri daha kötü sonuç verdi.
 - MSER'de `min_alan` 30 ve 60 aynı sonucu verdi, 60 seçildi.
@@ -178,14 +178,14 @@ Kaynak: `python experiments/scripts/image_processing_olcum.py otuz_gri`, `python
 | alternatif | blur 3 | delta 3 | S ≤ 20 | %93,8 | 2.040 |
 | alternatif | blur 3 | delta 5 | S ≤ 30, V ≥ 120 | %92,7 | 1.343 |
 
-Kaynak: `python experiments/scripts/image_processing_olcum.py otuz_birlesim --adim 2`
+Kaynak: `python experiments/scripts/measure_image_processing.py hiz30_union --step 2`
 
 - MSER delta 3, +1,1 puan getiriyor ama karedeki aday sayısını %53 artırıyor.
   Sonraki aşamalar (şekil kontrolü, sınıflandırma) her adayı tek tek inceleyecek.
   Küçük bir kazanç için bu kadar fazla aday seçilmedi.
 - "Karede aday": kare başına ortalama ham aday sayısı. Çoğu şekil kontrolünde elenecek.
 - Gri maske ve kenar ölçümleri, ayar levhalarından 30 levhası görünen 346 karenin hepsinde yapıldı.
-  MSER ve birleşim ölçümleri her oturumun her 2. karesinde (178 kare) yapıldı (`--adim 2`).
+  MSER ve birleşim ölçümleri her oturumun her 2. karesinde (178 kare) yapıldı (`--step 2`).
 
 **Denenip seçilmeyen:** Siyah rakamları bulup plaka kutusunu onlardan tahmin etmek.
 Yakın, büyük levhalarda iyi çalışıyor, ama uzak levhalarda rakamlar birkaç piksel olduğu için
@@ -198,7 +198,7 @@ Yakın, büyük levhalarda iyi çalışıyor, ama uzak levhalarda rakamlar birka
 - **IoU 0,5** çalışma değeri. Proje eşiği farklıysa sonuçlar değişir.
 - **Şekil kuralları henüz yok.** İlk bakışta, basit köşe sayımı (`approxPolyDP`) Dur levhasında
   çalışıyor ama üçgenlerde (Yol Ver, Kasis) güvenilir değil. Şekil kuralları ölçüldükten sonra
-  eklenecek. (Kaynak: `python experiments/scripts/image_processing_olcum.py kose`)
+  eklenecek. (Kaynak: `python experiments/scripts/measure_image_processing.py corners`)
 
 ## 8. Sonuçları tekrar üretmek
 
@@ -206,11 +206,11 @@ Gerekli: `data/raw` altında Temel set (ClearNoon b0) oturumları, `opencv-pytho
 Komutlar repo kökünden çalıştırılır.
 
 ```
-python experiments/scripts/image_processing_olcum.py <bölüm>
+python experiments/scripts/measure_image_processing.py <bölüm>
 ```
 
-Bölümler: `kirmizi_sv`, `kirmizi_h`, `mavi`, `morfoloji`, `kose`, `otuz_gri`, `otuz_kenar`,
-`otuz_mser --adim 2`, `otuz_birlesim --adim 2`. Ayrıntılar betiğin başındaki açıklamada.
+Bölümler: `red_sv`, `red_h`, `blue`, `morphology`, `corners`, `hiz30_gray`, `hiz30_edge`,
+`hiz30_mser --step 2`, `hiz30_union --step 2`. Ayrıntılar betiğin başındaki açıklamada.
 
 Ayrım listesini yeniden üretmek için (`scikit-learn` gerekir):
 
