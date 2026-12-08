@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "source": "split_v1.json train + val levhalarıyla, bütün karede ölçüldü (Temel set + 5 hava/blur seti). Gerekçeler: image_processing_rationale.md",
+
+  "color_masks": {
+    "red": {
+      "classes": ["dur", "yol_ver", "kasis"],
+      "h_ranges": [[0, 9], [170, 179]],
+      "s_min": 40,
+      "v_min": 80
+    },
+    "blue": {
+      "classes": ["yaya_gecidi"],
+      "h_ranges": [[100, 135]],
+      "s_min": 40,
+      "v_min": 80
+    }
+  },
+
+  "morphology": {
+    "enabled": false,
+    "operation": "open",
+    "kernel_size": 3,
+    "kernel_shape": "ellipse"
+  },
+
+  "hiz_30_candidates": {
+    "methods": ["edge", "mser", "gray_mask"],
+    "edge": {
+      "blur_kernel": 3,
+      "canny_low": 50,
+      "canny_high": 150,
+      "close_kernel": 3,
+      "close_kernel_shape": "rect"
+    },
+    "mser": {
+      "delta": 3,
+      "min_area": 60,
+      "max_area": 50000
+    },
+    "gray_mask": {
+      "s_max": 20,
+      "v_min": 100
+    }
+  }
+}
