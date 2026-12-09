@@ -4,7 +4,7 @@ Eğitim / deney scripti (machine_learning modülü)
 Ne yapar?
   1) dataset_index'ten seçilen levha kutularını okur, kırpımı 64x64'e getirir.
   2) Özellik çıkarır: src/feature_extraction/features.py -> extract_features
-     (hog: HOG 1764, hsv: HSV renk histogramı 32). Hat (integration/pipeline) da aynı
+     (hog: HOG 1764, hsv: HSV renk histogramı 32, shape: geometrik 7). Hat (integration/pipeline) da aynı
      fonksiyonu kullanır.
   3) Seçilen algoritmayı (svm / rf / knn) levha(key)-gruplu çapraz doğrulama ile
      train+val üzerinde dener. Aynı levha hem eğitimde hem doğrulamada olmaz.

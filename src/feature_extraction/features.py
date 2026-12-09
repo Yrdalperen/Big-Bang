@@ -7,9 +7,11 @@ fonksiyonu çağırır. Böylece eğitimde ve hatta birebir aynı özellik hesap
 Özellik grupları (isimler --features seçenekleriyle aynı):
   hog   1764  şekil ve iç desen (src/feature_extraction/hog.py)
   hsv     32  renk dağılımı     (src/feature_extraction/color.py)
+  shape    7  dış hat biçimi    (src/feature_extraction/shape.py)
 
 Vektör, `names` sırasıyla grupların art arda eklenmesidir. Uzunluğu SADECE `names`'e
-bağlıdır, kesitin boyutuna bağlı değildir: ("hog",) -> 1764, ("hog", "hsv") -> 1796.
+bağlıdır, kesitin boyutuna bağlı değildir: ("hog",) -> 1764, ("hog", "hsv") -> 1796,
+("hog", "hsv", "shape") -> 1803.
 
 Kullanım:
   from src.feature_extraction.features import extract_features, extract_features_batch
@@ -29,13 +31,15 @@ import numpy as np
 from src.feature_extraction.color import HSV_LENGTH, extract_hsv
 from src.feature_extraction.hog import HOG_LENGTH, extract_hog
 from src.feature_extraction.preprocess import read_image
+from src.feature_extraction.shape import SHAPE_LENGTH, extract_shape
 
 # isim -> (fonksiyon, sabit uzunluk). Yeni grup eklemek için sadece buraya bir satır.
 _GROUPS = {
     "hog": (extract_hog, HOG_LENGTH),
     "hsv": (extract_hsv, HSV_LENGTH),
+    "shape": (extract_shape, SHAPE_LENGTH),
 }
-FEATURE_NAMES = tuple(_GROUPS)                # ("hog", "hsv")
+FEATURE_NAMES = tuple(_GROUPS)                # ("hog", "hsv", "shape")
 DEFAULT_NAMES = ("hog", "hsv")
 
 
