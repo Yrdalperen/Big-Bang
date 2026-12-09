@@ -1,0 +1,142 @@
+"""src/image_processing birim testleri.
+
+Veri setinden hiçbir kare kullanılmaz: bütün görüntüler burada çizilir (yapay).
+Amaç, kodun doğru çalıştığını kontrol etmek; başarı ölçmek değil.
+
+Çalıştırma (repo kökünden):  python -m unittest discover -s test -v
+"""
+import copy
+import unittest
+
+import cv2
+import numpy as np
+
+from src.image_processing.config import load_config
+from src.image_processing.masks import (blue_candidates, blue_mask, group_boxes, hiz30_candidates,
+                                        red_candidates, red_mask)
+from src.image_processing.preprocess import prepare, roi_bounds, shift_boxes
+
+GRAY_BG = (90, 90, 90)          # BGR: doygunluğu düşük, koyu gri zemin
+RED = (0, 0, 200)               # BGR -> H 0, S 255, V 200
+BLUE = (200, 0, 0)              # BGR -> H 120, S 255, V 200
+WHITE = (240, 240, 240)
+
+
+def iou(a, b):
+    ix = max(0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union else 0.0
+
+
+def canvas(w=320, h=240, color=GRAY_BG):
+    img = np.zeros((h, w, 3), np.uint8)
+    img[:] = color
+    return img
+
+
+def octagon(cx, cy, r):
+    pts = [(cx + r * np.cos(np.pi / 8 + k * np.pi / 4), cy + r * np.sin(np.pi / 8 + k * np.pi / 4)) for k in range(8)]
+    return np.array(pts, np.int32)
+
+
+class TestConfig(unittest.TestCase):
+    def test_required_keys(self):
+        cfg = load_config()
+        for key in ("color_masks", "morphology", "hiz_30_candidates", "preprocess"):
+            self.assertIn(key, cfg)
+        self.assertIn("grouping", cfg["color_masks"]["blue"])
+
+
+class TestPreprocess(unittest.TestCase):
+    def test_shapes_and_offset(self):
+        p = prepare(canvas())
+        self.assertEqual(p["hsv"].shape, (240, 320, 3))
+        self.assertEqual(p["gray"].shape, (240, 320))
+        self.assertEqual(p["offset"], (0, 0))          # ROI kapalı
+
+    def test_bgra_input(self):
+        img = cv2.cvtColor(canvas(), cv2.COLOR_BGR2BGRA)
+        self.assertEqual(prepare(img)["bgr"].shape[2], 3)
+
+    def test_roi_crop_and_shift(self):
+        cfg = copy.deepcopy(load_config())
+        cfg["preprocess"]["roi"].update(enabled=True, x_min=0.5, x_max=1.0, y_min=0.25, y_max=0.75)
+        self.assertEqual(roi_bounds((240, 320), cfg["preprocess"]["roi"]), (160, 60, 320, 180))
+        p = prepare(canvas(), cfg)
+        self.assertEqual(p["bgr"].shape[:2], (120, 160))
+        self.assertEqual(shift_boxes([[0, 0, 10, 10]], p["offset"]), [[160, 60, 170, 70]])
+
+    def test_clahe_keeps_hue(self):
+        cfg = copy.deepcopy(load_config())
+        cfg["preprocess"]["clahe"]["enabled"] = True
+        img = canvas()
+        cv2.fillPoly(img, [octagon(160, 120, 40)], RED)
+        a, b = prepare(img)["hsv"], prepare(img, cfg)["hsv"]
+        self.assertTrue(np.array_equal(a[..., 0], b[..., 0]))   # H değişmemeli
+
+
+class TestRed(unittest.TestCase):
+    def setUp(self):
+        self.cfg = load_config()
+
+    def test_finds_octagon(self):
+        img = canvas()
+        shape = octagon(160, 120, 40)
+        cv2.fillPoly(img, [shape], RED)
+        x, y, w, h = cv2.boundingRect(shape)            # çizilen şeklin gerçek sınırı
+        boxes = red_candidates(prepare(img)["hsv"], self.cfg)
+        self.assertEqual(len(boxes), 1)
+        self.assertGreater(iou(boxes[0], [x, y, x + w, y + h]), 0.9)
+
+    def test_red_hue_wraps_around(self):
+        # H ~ 175 (morumsu kırmızı) da kırmızı sayılmalı (iki H aralığı)
+        hsv = np.full((20, 20, 3), (175, 200, 200), np.uint8)
+        self.assertEqual(red_mask(hsv, self.cfg).sum(), 400)
+
+    def test_ignores_green_and_dark(self):
+        img = canvas()
+        cv2.rectangle(img, (20, 20), (80, 80), (0, 200, 0), -1)      # yeşil
+        cv2.rectangle(img, (200, 20), (260, 80), (0, 0, 50), -1)     # çok karanlık kırmızı (V < 80)
+        self.assertEqual(red_candidates(prepare(img)["hsv"], self.cfg), [])
+
+
+class TestBlue(unittest.TestCase):
+    def setUp(self):
+        self.cfg = load_config()
+
+    def test_three_parts_grouped_into_one(self):
+        # Yaya geçidi gibi: mavi kare, ortasındaki beyaz üçgen onu parçalara böler
+        img = canvas()
+        cv2.rectangle(img, (120, 80), (200, 160), BLUE, -1)
+        # Gerçek levhadaki gibi: üçgenin tepesi üst kenara, tabanı yan kenarlara değer -> mavi 3 parça olur
+        tri = np.array([(160, 79), (119, 150), (201, 150)], np.int32)
+        cv2.fillPoly(img, [tri], WHITE)
+        p = prepare(img)
+        n_parts = cv2.connectedComponents(blue_mask(p["hsv"], self.cfg), connectivity=8)[0] - 1
+        self.assertGreaterEqual(n_parts, 2)              # gerçekten parçalara bölünmüş olmalı
+        boxes = blue_candidates(p["hsv"], self.cfg)
+        self.assertTrue(any(iou(b, [120, 80, 201, 161]) > 0.9 for b in boxes))
+
+    def test_far_parts_not_grouped(self):
+        boxes = group_boxes([[0, 0, 10, 10], [100, 100, 110, 110]], alpha=0.5)
+        self.assertEqual(len(boxes), 2)
+
+    def test_empty_frame(self):
+        self.assertEqual(blue_candidates(prepare(canvas())["hsv"], self.cfg), [])
+
+
+class TestHiz30(unittest.TestCase):
+    def test_white_sign_found(self):
+        img = canvas()
+        cv2.rectangle(img, (130, 60), (190, 180), WHITE, -1)
+        cv2.rectangle(img, (130, 60), (190, 180), (20, 20, 20), 2)
+        cv2.putText(img, "30", (138, 135), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (20, 20, 20), 3)
+        p = prepare(img)
+        boxes = hiz30_candidates(p["gray"], p["hsv"], load_config())
+        self.assertTrue(any(iou(b, [130, 60, 191, 181]) > 0.8 for b in boxes))
+
+
+if __name__ == "__main__":
+    unittest.main()

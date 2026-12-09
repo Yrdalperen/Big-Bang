@@ -49,6 +49,9 @@ IoU ≥ 0,5 veriyorsa levha "bulunabilir" sayılır.
 | `hiz_30_candidates.edge` | Gri görüntü, Gauss bulanıklaştırma, Canny, kapama, kontur kutuları. |
 | `hiz_30_candidates.mser` | Gri görüntüde MSER bölgeleri (`delta`, en küçük ve en büyük alan, piksel). |
 | `hiz_30_candidates.gray_mask` | Düşük doygunluklu ve parlak pikseller (levhanın beyaz-gri zemini). |
+| `color_masks.blue.grouping` | Mavi parçaların gruplanması: `alpha` = birleşme payı (iki parça arasındaki boşluk, büyük olanın yüksekliğinin `alpha` katından küçükse birleşir), `min_part_area` = gruplamaya alınacak en küçük parçanın kutu alanı (piksel). Mavi tablolarındaki gerçekçi ölçüm bu değerlerle yapıldı. |
+| `preprocess.clahe` | V kanalında bölgesel kontrast eşitleme. **Kapalı; değerler ölçülmedi** (OpenCV'de yaygın başlangıç değerleri). Açılırsa bütün eşikler yeniden ölçülmeli. |
+| `preprocess.roi` | İlgi bölgesi: karenin sadece bu oranlar (0–1) arasındaki kısmı işlenir. **Kapalı; değerler henüz ölçülmedi** (0–1 = bütün kare). |
 
 ## 3. Kırmızı maske (Dur, Yol Ver, Kasis)
 
