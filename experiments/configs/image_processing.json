@@ -61,5 +61,8 @@
       "s_max": 20,
       "v_min": 100
     }
+  },
+  "filters": {
+    "min_side": 20
   }
 }

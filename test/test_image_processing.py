@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from src.image_processing.config import load_config
+from src.image_processing.detect import detect, detect_unfiltered, filter_min_side, generate_candidates
 from src.image_processing.masks import (blue_candidates, blue_mask, group_boxes, hiz30_candidates,
                                         red_candidates, red_mask)
 from src.image_processing.preprocess import prepare, roi_bounds, shift_boxes
@@ -44,7 +45,7 @@ def octagon(cx, cy, r):
 class TestConfig(unittest.TestCase):
     def test_required_keys(self):
         cfg = load_config()
-        for key in ("color_masks", "morphology", "hiz_30_candidates", "preprocess"):
+        for key in ("color_masks", "morphology", "hiz_30_candidates", "preprocess", "filters"):
             self.assertIn(key, cfg)
         self.assertIn("grouping", cfg["color_masks"]["blue"])
 
@@ -136,6 +137,61 @@ class TestHiz30(unittest.TestCase):
         p = prepare(img)
         boxes = hiz30_candidates(p["gray"], p["hsv"], load_config())
         self.assertTrue(any(iou(b, [130, 60, 191, 181]) > 0.8 for b in boxes))
+
+
+class TestDetect(unittest.TestCase):
+    def test_output_format(self):
+        img = canvas()
+        cv2.fillPoly(img, [octagon(160, 120, 40)], RED)
+        boxes = detect(img)
+        self.assertIsInstance(boxes, list)
+        for b in boxes:
+            self.assertEqual(len(b), 4)
+            self.assertTrue(all(isinstance(v, int) for v in b))
+            self.assertLess(b[0], b[2])
+            self.assertLess(b[1], b[3])
+
+    def test_red_sign_found(self):
+        img = canvas()
+        shape = octagon(160, 120, 40)
+        cv2.fillPoly(img, [shape], RED)
+        x, y, w, h = cv2.boundingRect(shape)
+        self.assertTrue(any(iou(b, [x, y, x + w, y + h]) > 0.9 for b in detect(img)))
+
+    def test_empty_frame(self):
+        self.assertEqual(detect(canvas()), [])
+
+    def test_small_candidate_dropped(self):
+        img = canvas()
+        cv2.rectangle(img, (100, 100), (109, 109), RED, -1)       # 10 x 10 px kırmızı leke
+        small = [100, 100, 110, 110]
+        self.assertIn(small, detect_unfiltered(img))                # aday üretiliyor
+        self.assertNotIn(small, detect(img))                        # ama 20 px filtresi atıyor
+
+    def test_min_side_from_config(self):
+        cfg = copy.deepcopy(load_config())
+        img = canvas()
+        cv2.rectangle(img, (100, 100), (109, 109), RED, -1)
+        cfg["filters"]["min_side"] = 0
+        self.assertIn([100, 100, 110, 110], detect(img, cfg))
+        cfg["filters"]["min_side"] = 50
+        self.assertEqual(detect(img, cfg), [])
+
+    def test_filter_min_side_edge(self):
+        boxes = [[0, 0, 20, 40], [0, 0, 19, 40], [0, 0, 40, 19]]
+        self.assertEqual(filter_min_side(boxes, 20), [[0, 0, 20, 40]])   # tam 20 kalır
+
+    def test_groups_and_roi_coordinates(self):
+        cfg = copy.deepcopy(load_config())
+        cfg["preprocess"]["roi"].update(enabled=True, x_min=0.25, x_max=1.0, y_min=0.0, y_max=1.0)
+        img = canvas()
+        shape = octagon(200, 120, 40)
+        cv2.fillPoly(img, [shape], RED)
+        x, y, w, h = cv2.boundingRect(shape)
+        groups = generate_candidates(img, cfg)
+        self.assertEqual(set(groups), {"red", "blue", "hiz_30"})
+        # ROI açıkken de kutu tam karenin koordinatında dönmeli
+        self.assertTrue(any(iou(b, [x, y, x + w, y + h]) > 0.9 for b in groups["red"]))
 
 
 if __name__ == "__main__":
