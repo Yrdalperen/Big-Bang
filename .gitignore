@@ -9,3 +9,4 @@ data/processed/*
 experiments/models/
 experiments/results/detection/
 experiments/results/pipeline/
+experiments/results/negatives/
