@@ -16,6 +16,8 @@ Kullanım (repo kökünden):
   summary.json   uçtan uca sonuçlar, karmaşıklık matrisi, aşama süreleri
   frames.csv     her kare: aday sayısı, TP/FP/FN, aşama süreleri (ms)
   img/*.jpg      (--save-frames ile) kutu ve sınıf adı çizilmiş kareler
+  preds.jsonl    (--log-preds ile) eşik uygulanmadan önceki tahminler; eşik analizi için:
+                 python -m src.evaluation.pr_curve <tag>
 """
 import argparse
 import csv
@@ -56,9 +58,10 @@ def load_model(name):
 
 
 # ---------------------------------------------------------------- tek kare
-def run_frame(img, signs, detect, model, features, min_side, min_conf):
+def run_frame(img, signs, detect, model, features, min_side, min_conf, log=None):
     """Bir kareyi hattan geçirir. Dönüş: (sonuçlar, aday sayısı, süreler ms).
-    sonuç: {"box", "cls", "conf"} (sınıf 0 ve düşük güvenliler atılmış)."""
+    sonuç: {"box", "cls", "conf"} (sınıf 0 ve düşük güvenliler atılmış).
+    log: liste verilirse, eşik ve sınıf 0 elemesinden ÖNCEKİ bütün tahminler buna eklenir."""
     t = {}
     t0 = time.perf_counter()
     cands = [list(map(float, b)) for b in detect(img, signs)]
@@ -79,6 +82,9 @@ def run_frame(img, signs, detect, model, features, min_side, min_conf):
     out = []
     if X:
         cls, conf = model.predict_with_confidence(np.array(X))
+        if log is not None:
+            log.extend({"box": b, "cls": int(c), "conf": float(p)}
+                       for b, c, p in zip(boxes, cls, conf))
         out = [{"box": b, "cls": int(c), "conf": float(p)}
                for b, c, p in zip(boxes, cls, conf) if c != 0 and p >= min_conf]
     t["predict"] = time.perf_counter() - t0
@@ -134,6 +140,7 @@ def main(argv=None):
     p.add_argument("--save-frames", type=int, default=0, help="çizilip kaydedilecek kare sayısı")
     p.add_argument("--raw", default=str(RAW_DIR))
     p.add_argument("--tag", default=None)
+    p.add_argument("--log-preds", action="store_true",help="eşik öncesi tahminleri preds.jsonl'e yaz (src.evaluation.pr_curve için)")
     args = p.parse_args(argv)
 
     model, meta = load_model(args.model)
@@ -151,6 +158,7 @@ def main(argv=None):
     confusion = defaultdict(int)                     # (gerçek, tahmin) -> adet
     times = {s: [] for s in STAGES}
     rows, saved = [], 0
+    log_file = open(out_dir / "preds.jsonl", "w", encoding="utf-8") if args.log_preds else None
 
     sessions = list(iter_sessions(args.raw, args.weather, args.blur))
     print(f"{len(sessions)} oturum · model {args.model} ({meta['algo']}, {meta['features']}) · "
@@ -170,8 +178,20 @@ def main(argv=None):
             if img is None:
                 continue
 
+            raw = [] if log_file else None
             preds, n_cand, t = run_frame(img, signs, detect, model, meta["features"],
-                                         args.min_side, args.min_conf)
+                                         args.min_side, args.min_conf, log=raw)
+            if log_file:
+                # Levha sınıfı tahminlerinin hepsi + levhaya değen sınıf 0 tahminleri
+                boxes = [s["box"] for s in signs]
+                keep = [[*map(round, r["box"]), r["cls"], round(r["conf"], 4)] for r in raw
+                        if r["cls"] != 0 or any(iou(r["box"], b) >= 0.3 for b in boxes)]
+                log_file.write(json.dumps({
+                    "session": sdir.name, "frame": lf.stem,
+                    "gt": [[*s["box"], s["cls"]] for s in gt], "ignore": ignore,
+                    "preds": keep}) + "\n")
+            
+            
             tp, fp, fn, wrong, pairs, hit = score_frame(gt, ignore, preds, args.iou, args.min_side)
             for a, b in pairs:
                 confusion[(a, b)] += 1
@@ -236,6 +256,9 @@ def main(argv=None):
         w.writerow(["session", "weather", "blur", "frame", "n_candidates", "n_kept", "tp", "fp",
                     "fn"] + [f"t_{s}_ms" for s in STAGES] + ["t_total_ms"])
         w.writerows(rows)
+    if log_file:
+        log_file.close()
+        print(f"Tahmin kaydı: {out_dir / 'preds.jsonl'}  →  python -m src.evaluation.pr_curve {tag}")
     print(f"Sonuç: {out_dir}  ({saved} kare çizildi)")
 
 
