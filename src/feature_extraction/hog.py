@@ -53,55 +53,94 @@ def _descriptor_length(p=HOG_PARAMS):
 HOG_LENGTH = _descriptor_length()        # 1764
 
 
-def cell_histograms(gray, p=HOG_PARAMS):
+def _gradients(g):
+    """[-1, 0, 1] türevi, kenarlarda komşuyu tekrar ederek (BORDER_REPLICATE ile aynı).
+    g: (N, H, W) float32. Dilimleme ile tüm kesitler için tek seferde."""
+    gx = np.empty_like(g)
+    gy = np.empty_like(g)
+    gx[:, :, 1:-1] = g[:, :, 2:] - g[:, :, :-2]
+    gx[:, :, 0] = g[:, :, 1] - g[:, :, 0]
+    gx[:, :, -1] = g[:, :, -1] - g[:, :, -2]
+    gy[:, 1:-1, :] = g[:, 2:, :] - g[:, :-2, :]
+    gy[:, 0, :] = g[:, 1, :] - g[:, 0, :]
+    gy[:, -1, :] = g[:, -1, :] - g[:, -2, :]
+    return gx, gy
+
+
+def cell_histograms_batch(grays, p=HOG_PARAMS):
     """
     Adım 3-6: gradyan, büyüklük/yön, hücrelere bölme, hücre başına yön histogramı.
 
-    gray : 2B görüntü (uint8 ya da float), boyutu hücre boyutunun katı
-    Döner: (hücre_satır, hücre_sütun, nbins) float32
+    grays: (N, H, W) gri görüntüler (uint8 ya da float), H ve W hücre boyutunun katı
+    Döner: (N, hücre_satır, hücre_sütun, nbins) float32
     Her pikselin büyüklüğü, açısına en yakın iki yön kutusuna doğrusal olarak paylaştırılır.
+    Hız: piksel oyları np.bincount ile TEK geçişte toplanır (np.add.at çok yavaştı).
     """
-    g = gray.astype(np.float32)
-    k = np.array([[-1, 0, 1]], np.float32)
-    # [-1, 0, 1] türevi; kenar pikselleri komşuyu tekrar ederek (BORDER_REPLICATE)
-    gx = cv2.filter2D(g, -1, k, borderType=cv2.BORDER_REPLICATE)
-    gy = cv2.filter2D(g, -1, k.T, borderType=cv2.BORDER_REPLICATE)
-    mag, ang = cv2.cartToPolar(gx, gy, angleInDegrees=True)
-    ang = ang % 180.0                                   # işaretsiz gradyan: 0-180
+    g = np.asarray(grays, np.float32)
+    n, h, w = g.shape
+    gx, gy = _gradients(g)
+    # cartToPolar 2B ister: N görüntüyü alt alta (N*H, W) olarak verip geri açıyoruz
+    mag, ang = cv2.cartToPolar(gx.reshape(n * h, w), gy.reshape(n * h, w), angleInDegrees=True)
+    mag, ang = mag.reshape(n, h, w), ang.reshape(n, h, w) % 180.0   # işaretsiz: 0-180
 
     nb = p["nbins"]
-    width = 180.0 / nb                                  # 20 derece
-    pos = ang / width - 0.5                             # kutu merkezleri 10, 30, ..., 170
-    lo = np.floor(pos).astype(int)
+    pos = ang / (180.0 / nb) - 0.5                      # kutu merkezleri 10, 30, ..., 170
+    lo = np.floor(pos).astype(np.int64)
     frac = pos - lo
     lo_bin, hi_bin = lo % nb, (lo + 1) % nb             # 0 ve 180 komşu (döngüsel)
 
     cw, ch = p["cell_size"]
-    rows, cols = g.shape[0] // ch, g.shape[1] // cw
-    cell_id = (np.arange(rows * ch)[:, None] // ch) * cols + (np.arange(cols * cw)[None, :] // cw)
-    hist = np.zeros((rows * cols, nb), np.float32)
-    np.add.at(hist, (cell_id, lo_bin[:rows * ch, :cols * cw]), (mag * (1 - frac))[:rows * ch, :cols * cw])
-    np.add.at(hist, (cell_id, hi_bin[:rows * ch, :cols * cw]), (mag * frac)[:rows * ch, :cols * cw])
-    return hist.reshape(rows, cols, nb)
+    rows, cols = h // ch, w // cw
+    # Her pikselin "kesit, hücre" numarası -> histogram dizisinde satır numarası
+    cell = (np.arange(h)[:, None] // ch) * cols + (np.arange(w)[None, :] // cw)
+    base = (np.arange(n)[:, None, None] * (rows * cols) + cell[None]) * nb
+    size = n * rows * cols * nb
+    hist = (np.bincount((base + lo_bin).ravel(), (mag * (1 - frac)).ravel(), size)
+            + np.bincount((base + hi_bin).ravel(), (mag * frac).ravel(), size))
+    return hist.astype(np.float32).reshape(n, rows, cols, nb)
 
 
-def _blocks_l2hys(hist, p=HOG_PARAMS):
-    """Adım 7-8: 2x2 hücrelik blokları L2-Hys ile normalize edip art arda ekler."""
+def cell_histograms(gray, p=HOG_PARAMS):
+    """Tek görüntü için: (hücre_satır, hücre_sütun, nbins). Görselleştirme kullanır."""
+    return cell_histograms_batch(np.asarray(gray)[None], p)[0]
+
+
+def _blocks_l2hys_batch(hist, p=HOG_PARAMS):
+    """
+    Adım 7-8: 2x2 hücrelik blokları L2-Hys ile normalize edip art arda ekler.
+    hist: (N, satır, sütun, nbins) -> (N, HOG_LENGTH)
+
+    Döngü yerine dilimleme: her bloğun 4 hücresi (sol üst, sağ üst, sol alt, sağ alt)
+    dört kaydırılmış dilim olarak yan yana konur -> (N, 7, 7, 36), hepsi birden normalize.
+    Sıra eski döngüyle aynıdır: bloklar satır satır, blok içinde hücreler satır satır.
+    """
     bx = p["block_size"][0] // p["cell_size"][0]
     by = p["block_size"][1] // p["cell_size"][1]
     sx = p["block_stride"][0] // p["cell_size"][0]
     sy = p["block_stride"][1] // p["cell_size"][1]
-    rows, cols, _ = hist.shape
+    n, rows, cols, _ = hist.shape
+    br, bc = (rows - by) // sy + 1, (cols - bx) // sx + 1
+    parts = [hist[:, i:i + (br - 1) * sy + 1:sy, j:j + (bc - 1) * sx + 1:sx]
+             for i in range(by) for j in range(bx)]
+    v = np.concatenate(parts, axis=-1)                   # (N, br, bc, by*bx*nbins)
     eps, clip = 1e-6, p["l2hys_threshold"]
-    feats = []
-    for r in range(0, rows - by + 1, sy):
-        for c in range(0, cols - bx + 1, sx):
-            v = hist[r:r + by, c:c + bx].reshape(-1)
-            v = v / np.sqrt((v * v).sum() + eps ** 2)        # L2
-            v = np.minimum(v, clip)                          # Hys: büyük değerleri kırp
-            v = v / np.sqrt((v * v).sum() + eps ** 2)        # tekrar L2
-            feats.append(v)
-    return np.concatenate(feats).astype(np.float32)
+    v = v / np.sqrt((v * v).sum(-1, keepdims=True) + eps ** 2)   # L2
+    v = np.minimum(v, clip)                                       # Hys: büyük değerleri kırp
+    v = v / np.sqrt((v * v).sum(-1, keepdims=True) + eps ** 2)   # tekrar L2
+    return v.reshape(n, -1).astype(np.float32)
+
+
+def extract_hog_batch(crops):
+    """
+    Kesit listesinden (N, 1764) özellik matrisi. Kesitler sadece 64x64 griye getirilirken
+    tek tek işlenir; gradyan, histogram ve bloklar HEPSİ İÇİN BİRDEN hesaplanır.
+    """
+    if len(crops) == 0:
+        return np.empty((0, HOG_LENGTH), np.float32)
+    size = HOG_PARAMS["win_size"]
+    grays = np.stack([preprocess(c, size=size, color_space="gray", normalize=False)
+                      for c in crops])
+    return _blocks_l2hys_batch(cell_histograms_batch(grays))
 
 
 def extract_hog(crop_img):
@@ -111,15 +150,7 @@ def extract_hog(crop_img):
     crop_img : uint8 BGR / BGRA / gri görüntü, herhangi bir boyut
     Döner    : (1764,) float32, her 36'lık blok L2-Hys ile normalize
     """
-    gray = preprocess(crop_img, size=HOG_PARAMS["win_size"], color_space="gray", normalize=False)
-    return _blocks_l2hys(cell_histograms(gray))
-
-
-def extract_hog_batch(crops):
-    """Kesit listesinden (N, 1764) özellik matrisi üretir."""
-    if len(crops) == 0:
-        return np.empty((0, HOG_LENGTH), np.float32)
-    return np.stack([extract_hog(c) for c in crops])
+    return extract_hog_batch([crop_img])[0]
 
 
 # ---------------------------------------------------------------- görselleştirme
