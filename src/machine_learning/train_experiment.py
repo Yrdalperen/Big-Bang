@@ -3,8 +3,9 @@ Eğitim / deney scripti (machine_learning modülü)
 
 Ne yapar?
   1) dataset_index'ten seçilen levha kutularını okur, kırpımı 64x64'e getirir.
-  2) Özellik çıkarır: HOG (src/feature_extraction/hog.py) ve/veya HSV histogramı
-     (HSV şimdilik GEÇİCİ; özellik fonksiyonu gelince sadece `extract_features` değişecek).
+  2) Özellik çıkarır: src/feature_extraction/features.py -> extract_features
+     (hog: HOG 1764, hsv: HSV renk histogramı 32). Hat (integration/pipeline) da aynı
+     fonksiyonu kullanır.
   3) Seçilen algoritmayı (svm / rf / knn) levha(key)-gruplu çapraz doğrulama ile
      train+val üzerinde dener. Aynı levha hem eğitimde hem doğrulamada olmaz.
   4) --final verilirse train+val ile eğitip TEST'te SADECE BİR KEZ ölçer.
@@ -20,40 +21,14 @@ from pathlib import Path
 
 import numpy as np
 
-from src.feature_extraction.hog import extract_hog
+# Özellikler feature_extraction modülünden gelir. extract_features burada da
+# erişilebilir kalır (integration/pipeline buradan import ediyor).
+from src.feature_extraction.features import FEATURE_NAMES, extract_features  # noqa: F401
 from src.machine_learning.base_classifier import SINIF_ADLARI
 from src.machine_learning.dataset_index import (RAW_DIR, SPLIT_FILE, build_index,
                                                 load_crop, load_split, select)
 
-SIZE = (64, 64)
 RESULTS_DIR = Path("experiments/results")
-
-
-# --------------------------------------------------------------------------
-# Özellikler
-#   hog: src/feature_extraction/hog.py (kalıcı, 1764 boyut, parametreler
-#        docs/Feature_Extraction_Methods.md 4.6'da)
-#   hsv: GEÇİCİ (feature-extraction'daki HSV histogramı gelince değişir)
-# --------------------------------------------------------------------------
-def _hsv_hist(bgr64, bins=32):
-    import cv2
-    hsv = cv2.cvtColor(bgr64, cv2.COLOR_BGR2HSV)
-    h = cv2.calcHist([hsv], [0], None, [bins], [0, 180]).ravel()
-    return h / (h.sum() + 1e-9)
-
-
-def extract_features(bgr_crop, names):
-    """Tek kırpımdan seçilen özellik gruplarını art arda ekleyip döner."""
-    import cv2
-    img = cv2.resize(bgr_crop, SIZE, interpolation=cv2.INTER_AREA)
-    parts = []
-    for n in names:
-        if n == "hog":
-            # Ham kırpım verilir: extract_hog 64x64'e kendisi getirir (preprocess)
-            parts.append(extract_hog(bgr_crop))
-        else:
-            parts.append({"hsv": _hsv_hist}[n](img))
-    return np.concatenate(parts).astype(np.float32)
 
 
 def build_xy(rows, names, raw_dir):
@@ -123,7 +98,7 @@ def tag_of(args):
 def main(argv=None):
     p = argparse.ArgumentParser(description="Levha-gruplu CV / koşullar arası deney")
     p.add_argument("--algo", choices=["svm", "rf", "knn"], default="svm")
-    p.add_argument("--features", nargs="+", choices=["hog", "hsv"], default=["hog"])
+    p.add_argument("--features", nargs="+", choices=list(FEATURE_NAMES), default=["hog"])
     p.add_argument("--weather", nargs="+", default=None,
                    help="EĞİTİM hava koşulu/koşulları, örn. ClearNoon CloudyNoon (boş: hepsi)")
     p.add_argument("--blur", type=float, default=None, help="EĞİTİM blur değeri: 0 ya da 0.45 (boş: hepsi)")
