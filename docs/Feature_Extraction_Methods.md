@@ -115,6 +115,27 @@ Kırmızı, mavi ve sarı renklerin tespit edilmesinde kullanılabilir. CARLA si
 - Renk eşiklerinin doğru belirlenmesi gerekir.
 - Düşük doygunluklu bölgelerde renk tonu güvenilir olmayabilir.
 
+### 2.3. Projedeki Uygulama (`src/feature_extraction/color.py`)
+
+| Parametre | Değer |
+|---|---|
+| Giriş | Kesit → `preprocess(..., color_space="hsv", normalize=False)` ile 64 x 64 HSV (uint8: H 0–179, S ve V 0–255) |
+| Histogram | Her kanal ayrı: **H 16 kutu, S 8 kutu, V 8 kutu** (`HSV_BINS`) |
+| Normalizasyon | Her kanalın histogramı kendi toplamına bölünür (toplamı 1, kesit boyutundan bağımsız) |
+| **Vektör uzunluğu** | **16 + 8 + 8 = 32** (`HSV_LENGTH`), `float32` |
+
+```python
+from src.feature_extraction.color import extract_hsv
+vec = extract_hsv(crop)      # (32,) float32 = [H(16) | S(8) | V(8)]
+```
+
+- Kırmızı H çemberinin iki ucundadır (0'a ve 179'a yakın): ilk ve son H kutusu ikisi de kırmızı bilgisini taşır.
+- Beyaz/gri piksellerde (S düşük) H anlamsızdır; 30 levhasını S ve V histogramları tanır.
+
+**Test:** 20–250 px, BGR / BGRA / gri girişte uzunluk hep 32, NaN yok. Kesit başına ~0,03–0,06 ms. Sadece **train** levhalarında (≥ 20 px, 5.574 kesit) sınıf ortalamaları: Dur en canlı kırmızı (S ~125), Yaya tek mavi sınıf, 30'un doygunluğu çok düşük (S ~19). Yol Ver ile Kasis renkte birbirine çok benzer; onları HOG (iç sembol) ve şekil (üçgen yönü) ayırır.
+
+**Deney (RF, ClearNoon b0, train+val gruplu CV):** Sadece renkle doğruluk, önceki geçici H-histogramına (32 kutu, sadece H) göre **0,889 → 0,934**. HOG + HSV birlikte 0,992 (HOG baskın).
+
 ---
 
 ## 3. Geometrik Özellik Çıkarımı
@@ -813,6 +834,15 @@ Burada:
 | Toplam | 1803 |
 
 Bu değerler örnek parametreler üzerinden hesaplanmıştır. Kesin özellik vektörü boyutu uygulama aşamasında belirlenecektir.
+
+**Projedeki uygulama (`src/feature_extraction/features.py`):** Eğitim (`train_experiment`, `train_model`) ve hat (`integration/pipeline`) aynı fonksiyonu çağırır:
+
+```python
+from src.feature_extraction.features import extract_features, extract_features_batch
+v = extract_features(kesit, ("hog", "hsv"))   # (1796,) float32
+```
+
+Gruplar `names` sırasıyla art arda eklenir; uzunluk sadece `names`'e bağlıdır. Şu an hazır olanlar: `hog` (1764), `hsv` (32) → `hog + hsv` = 1796. `shape` (geometrik, 7) eklenince toplam 1803 olacak. Hız (2.000 kesit): hog ~0,73 ms, hsv ~0,03 ms, hog + hsv ~0,76 ms/kesit.
 
 ### 13.2. Özellik Normalizasyonu
 
