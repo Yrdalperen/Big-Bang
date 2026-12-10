@@ -1,0 +1,466 @@
+"""Aday filtrelerinin ölçümü: adaylar bir kez kaydedilir, filtreler kayıt üzerinde denenir.
+Gerekçeler ve sonuç tabloları: experiments/configs/image_processing_rationale.md ("Aday filtreleri").
+
+Filtrelerin kendisi src/image_processing/detect.py içindedir (shape_mask, dedupe_mask). Bu betik
+aynı fonksiyonları çağırır: ölçülen şey, canlıda çalışan kodun kendisidir.
+
+Neden kayıt? Her filtre denemesinde 6 seti baştan işlemek ~20 dakika sürer. Adaylar (grup, kutu,
+bölge alanı) bir kez kaydedilirse her deneme saniyeler sürer ve bütün denemeler aynı adaylar
+üzerinde yapılır.
+
+Kurallar (sızıntı olmasın diye):
+  - Kayıp sayımı değerlendirme betiğiyle (src/evaluation/eval_detection.py) aynı kuralla yapılır:
+    sadece seçilen parçanın (varsayılan train + val) ve kısa kenarı >= --min-side olan levhalar sayılır,
+    eşleştirme src/evaluation/detection_metrics.match_boxes (birebir, IoU >= --match-iou).
+  - Karede aday sayısı sadece İÇİNDE TEST LEVHASI OLMAYAN karelerden hesaplanır.
+  - Test levhaları hiçbir karara girmez.
+  - Eşikler: her bulunan görünümün en yüksek IoU'lu adayını koruyacak aralık, payla genişletilir ve
+    dışa doğru yuvarlanır. Önce train'den seçilip val'de kontrol edilir (--stage check), sonra
+    train + val'den seçilir (--stage final).
+
+Kayıt: experiments/results/detection/candidate_cache/<Hava>_b<blur>.npz (git'e girmez). Adaylar
+kayıt anındaki filters.min_side uygulanmış haldedir.
+
+Kullanım (repo kökünden):
+  python -u experiments/scripts/measure_filters.py cache --weather ClearNoon --blur 0
+  python experiments/scripts/measure_filters.py labels
+  python experiments/scripts/measure_filters.py score
+  python experiments/scripts/measure_filters.py stats
+  python experiments/scripts/measure_filters.py filters --stage check
+  python experiments/scripts/measure_filters.py filters --stage final --write-config
+  python experiments/scripts/measure_filters.py verify
+"""
+import argparse
+import json
+import math
+import re
+import sys
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from src.evaluation.detection_metrics import match_boxes                 # noqa: E402
+from src.evaluation.eval_detection import iter_sessions                  # noqa: E402
+from src.feature_extraction.preprocess import read_image                 # noqa: E402
+from src.image_processing.config import CONFIG_FILE, load_config         # noqa: E402
+from src.image_processing.detect import (GROUPS, apply_filters, box_props,  # noqa: E402
+                                         dedupe_mask, detect, filter_min_side,
+                                         generate_candidates, iou_matrix, shape_mask,
+                                         touches_border)
+from src.machine_learning.dataset_index import SPLIT_FILE, load_split    # noqa: E402
+
+RAW_DIR = Path("data/raw")
+CACHE_DIR = Path("experiments/results/detection/candidate_cache")
+SETS = [("ClearNoon", 0.0), ("ClearNoon", 0.45), ("ClearSunset", 0.0),
+        ("CloudyNoon", 0.0), ("HardRainNoon", 0.0), ("WetNoon", 0.0)]
+PART_NO = {"train": 0, "val": 1}
+RULE = {"min_side": 20, "match_iou": 0.5}   # değerlendirme kuralı; komut satırından değişir
+
+
+def set_name(weather, blur):
+    return f"{weather}_b{blur:g}"
+
+
+def all_sets():
+    return [set_name(w, b) for w, b in SETS]
+
+
+# ---------------------------------------------------------------- kayıt
+def cache(weather, blur, max_sessions=None):
+    """Bir setin bütün karelerinde adayları üretip kaydeder.
+    Satır biçimi: cand[i] = [grup, x1, y1, x2, y2] (int16), area[i] = bölge alanı (float32)."""
+    cfg = load_config()
+    min_side = cfg["filters"]["min_side"]
+    sessions = list(iter_sessions(RAW_DIR, [weather], blur))[:max_sessions]
+    frames, start, cand, area = [], [0], [], []
+    t0 = time.time()
+    for n, (sdir, _) in enumerate(sessions, 1):
+        for lf in sorted((sdir / "labels").glob("*.json")):
+            img = read_image(sdir / "rgb" / f"{lf.stem}.jpg", cv2.IMREAD_COLOR)
+            if img is None:
+                print(f"  okunamadı: {sdir.name}/{lf.stem}.jpg", flush=True)
+                continue
+            groups = generate_candidates(img, cfg)
+            for gi, name in enumerate(GROUPS):
+                boxes, areas = groups[name]["boxes"], groups[name]["areas"]
+                keep = set(map(tuple, filter_min_side(boxes, min_side)))
+                for b, a in zip(boxes, areas):
+                    if tuple(b) in keep:
+                        cand.append([gi, *b])
+                        area.append(a)
+            frames.append(f"{sdir.name}/{lf.stem}")
+            start.append(len(cand))
+        print(f"  {n}/{len(sessions)} {sdir.name}  {time.time() - t0:.0f} sn", flush=True)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    out = CACHE_DIR / f"{set_name(weather, blur)}.npz"
+    np.savez_compressed(out, frames=np.array(frames), start=np.array(start, np.int64),
+                        cand=np.array(cand, np.int16).reshape(-1, 5),
+                        area=np.array(area, np.float32), min_side=min_side)
+    print(f"Kaydedildi: {out}  kare {len(frames)}  aday {len(cand)}", flush=True)
+
+
+# ---------------------------------------------------------------- etiketler
+def cache_labels(set_key):
+    """Kayıttaki karelerin etiketlerini bir kez okuyup kaydeder (puanlamayı hızlandırmak için).
+    gt satırı: [kare sırası, parça (0 train, 1 val, 2 test, 3 ayrımda yok), sınıf no, x1, y1, x2, y2].
+    Bütün levhalar yazılır; sayılanlar puanlamada parça ve boyutla ayrılır."""
+    d = np.load(CACHE_DIR / f"{set_key}.npz")
+    split = load_split(SPLIT_FILE)
+    part_no = {"train": 0, "val": 1, "test": 2}
+    rows, names = [], {}
+    for i, fid in enumerate(d["frames"]):
+        sess, stem = str(fid).split("/")
+        signs = json.loads((RAW_DIR / sess / "labels" / f"{stem}.json").read_text(encoding="utf-8"))["signs"]
+        for g in signs:
+            c = names.setdefault(g["name"], len(names))
+            rows.append([i, part_no.get(split.get(g["key"]), 3), c, *g["box"]])
+    np.savez_compressed(CACHE_DIR / f"{set_key}_labels.npz", gt=np.array(rows, np.float32).reshape(-1, 7),
+                        names=np.array(list(names)))
+    print(f"  {set_key}: {len(rows)} etiket", flush=True)
+
+
+def frame_size(set_key):
+    """Kare boyutu oturumun meta.json dosyasından (img_w, img_h)."""
+    sess = str(np.load(CACHE_DIR / f"{set_key}.npz")["frames"][0]).split("/")[0]
+    meta = json.loads((RAW_DIR / sess / "meta.json").read_text(encoding="utf-8"))
+    return meta["img_w"], meta["img_h"]
+
+
+def load_set(set_key):
+    d = np.load(CACHE_DIR / f"{set_key}.npz")
+    lab = np.load(CACHE_DIR / f"{set_key}_labels.npz")
+    gt = lab["gt"]
+    by_frame = np.split(gt, np.searchsorted(gt[:, 0], np.arange(1, len(d["frames"]))))
+    return d["start"], d["cand"], d["area"], by_frame, list(lab["names"])
+
+
+def counted(g, parts):
+    """Sayılan levhalar: seçilen parçalar ve kısa kenar >= değerlendirme sınırı."""
+    ss = np.minimum(g[:, 5] - g[:, 3], g[:, 6] - g[:, 4])
+    return np.isin(g[:, 1], parts) & (ss >= RULE["min_side"])
+
+
+# ---------------------------------------------------------------- puanlama
+def score_mask(set_key, keep_fn, parts):
+    """keep_fn(start, cand, area) -> maske. Dönüş: bulunan, sayılan, karede ort. aday (temiz kareler), kare.
+    Eşleştirme değerlendirme betiğiyle aynı fonksiyon (match_boxes, birebir)."""
+    start, cand, area, by_frame, _ = load_set(set_key)
+    keep = keep_fn(start, cand, area)
+    pn = [PART_NO[p] for p in parts]
+    tp = total = 0
+    clean = []
+    for i, g in enumerate(by_frame):
+        s, e = start[i], start[i + 1]
+        k = keep[s:e]
+        gt = g[counted(g, pn)][:, 3:7].tolist()
+        if gt:
+            tp += match_boxes(gt, cand[s:e][k, 1:].tolist(), RULE["match_iou"])[0]
+            total += len(gt)
+        if not (g[:, 1] == 2).any():
+            clean.append(int(k.sum()))
+    return tp, total, float(np.mean(clean)), len(clean)
+
+
+# ---------------------------------------------------------------- istatistik (4c)
+def collect(set_key, pn):
+    """Her bulunan (sayılan) levha görünümü için en yüksek IoU'lu adayın sırası +
+    levha olmayan adaylar (temiz karelerde, hiçbir etiketle IoU >= 0,1 vermeyen)."""
+    start, cand, area, by_frame, names = load_set(set_key)
+    sign_rows, non_idx = [], []
+    for i, g in enumerate(by_frame):
+        s, e = start[i], start[i + 1]
+        if e == s:
+            continue
+        m = iou_matrix(g[:, 3:7], cand[s:e, 1:]) if len(g) else np.zeros((0, e - s))
+        for j in np.where(counted(g, pn))[0]:
+            best = int(np.argmax(m[j]))
+            if m[j, best] >= RULE["match_iou"]:
+                sign_rows.append([s + best, i, int(g[j, 1]), int(g[j, 2]), float(m[j, best])])
+        if not (g[:, 1] == 2).any():
+            far = (m < 0.1).all(axis=0) if len(g) else np.ones(e - s, bool)
+            non_idx.append(np.arange(s, e)[far])
+    sign = np.array(sign_rows, np.float64).reshape(-1, 5)
+    non = np.concatenate(non_idx) if non_idx else np.zeros(0, int)
+    return cand, area, sign, non, names
+
+
+def stats(set_keys, margin, out_csv):
+    """4c: levha adaylarının ölçüleri (train ve val ayrı), aykırılar ve levha olmayanlarla karşılaştırma."""
+    allp = {p: {k: [] for k in ("grp", "long", "aspect", "extent", "set", "frame", "cls", "iou")} for p in PART_NO}
+    nonp = {k: [] for k in ("grp", "long", "aspect", "extent")}
+    for key in set_keys:
+        for part in PART_NO:
+            cand, area, sign, non, names = collect(key, [PART_NO[part]])
+            idx = sign[:, 0].astype(int)
+            pr = box_props(cand[idx, 1:], area[idx])
+            a = allp[part]
+            a["grp"] += cand[idx, 0].tolist(); a["long"] += pr["long"].tolist()
+            a["aspect"] += pr["aspect"].tolist(); a["extent"] += pr["extent"].tolist()
+            a["set"] += [key] * len(idx); a["frame"] += sign[:, 1].astype(int).tolist()
+            a["cls"] += [names[int(c)] for c in sign[:, 3]]; a["iou"] += sign[:, 4].tolist()
+            if part == "train":            # levha olmayanlar bir kez yeter (parçadan bağımsız)
+                prn = box_props(cand[non, 1:], area[non])
+                nonp["grp"] += cand[non, 0].tolist()
+                for k in ("long", "aspect", "extent"):
+                    nonp[k] += prn[k].tolist()
+        print(f"  {key} tamam", flush=True)
+    A = {p: {k: np.array(v) for k, v in d.items()} for p, d in allp.items()}
+    N = {k: np.array(v) for k, v in nonp.items()}
+    q = lambda x: [np.min(x), np.percentile(x, 1), np.median(x), np.percentile(x, 99), np.max(x)] if len(x) else [np.nan] * 5
+    print("\nLevhayı yakalayan (en yüksek IoU'lu) adayların ölçüleri: en az / %1 / ortanca / %99 / en çok")
+    for gi, gname in enumerate(GROUPS):
+        for part in PART_NO:
+            sel = A[part]["grp"] == gi
+            print(f"  {gname:7s} {part:5s} n={sel.sum():5d}  " + "  ".join(
+                f"{k}[" + " ".join(f"{v:.2f}" if k != "long" else f"{v:.0f}" for v in q(A[part][k][sel])) + "]"
+                for k in ("long", "aspect", "extent")))
+    print(f"\nLevha olmayan adaylar (temiz kareler) ve %{margin * 100:.0f} paylı eşiklerin (train'den) atacağı oran:")
+    for gi, gname in enumerate(GROUPS):
+        tr = A["train"]["grp"] == gi
+        nn = N["grp"] == gi
+        if tr.sum() == 0:
+            print(f"  {gname}: train'de levha adayı yok"); continue
+        lmax = A["train"]["long"][tr].max() * (1 + margin)
+        amin = A["train"]["aspect"][tr].min() / (1 + margin)
+        amax = A["train"]["aspect"][tr].max() * (1 + margin)
+        emin = A["train"]["extent"][tr].min() / (1 + margin)
+        L, AS, E = N["long"][nn], N["aspect"][nn], N["extent"][nn]
+        r_l = (L > lmax).mean(); r_a = ((AS < amin) | (AS > amax)).mean(); r_e = (E < emin).mean()
+        r_all = ((L > lmax) | (AS < amin) | (AS > amax) | (E < emin)).mean()
+        va = A["val"]["grp"] == gi
+        v_out = ((A["val"]["long"][va] > lmax) | (A["val"]["aspect"][va] < amin) | (A["val"]["aspect"][va] > amax)
+                 | (A["val"]["extent"][va] < emin)).sum()
+        print(f"  {gname:7s} levha olmayan n={nn.sum():8d}  eşikler: uzun<={lmax:.0f}  en-boy[{amin:.2f},{amax:.2f}]  "
+              f"doluluk>={emin:.3f}")
+        print(f"          atılan oran: boyut %{r_l * 100:.1f}  en-boy %{r_a * 100:.1f}  doluluk %{r_e * 100:.1f}  "
+              f"hepsi %{r_all * 100:.1f}   | val levha adayı eşik dışında: {v_out} / {va.sum()}")
+    with open(out_csv, "w", encoding="utf-8") as f:
+        f.write("part,set,frame,cls,grp,iou,long,aspect,extent\n")
+        for part in PART_NO:
+            a = A[part]
+            for r in zip(a["set"], a["frame"], a["cls"], a["grp"], a["iou"], a["long"], a["aspect"], a["extent"]):
+                f.write(f"{part},{r[0]},{r[1]},{r[2]},{GROUPS[int(r[3])]},{r[4]:.3f},{r[5]:.0f},{r[6]:.3f},{r[7]:.3f}\n")
+    print(f"\nAyrıntı: {out_csv}")
+
+
+# ---------------------------------------------------------------- filtreler (4d)
+def floor2(x):
+    return math.floor(x * 100) / 100
+
+
+def ceil2(x):
+    return math.ceil(x * 100) / 100
+
+
+def thresholds(set_keys, parts, margin, dedupe_iou):
+    """Eşikler (JSON'daki filters biçiminde): seçilen parçalardaki her bulunan görünümün en yüksek
+    IoU'lu adayını koruyacak aralıklar, payla genişletilmiş ve DIŞA DOĞRU yuvarlanmış.
+    En-boy aralığı kareye değmeyen adaylardan seçilir (kenardakiler muaf). 30 grubunda doluluk yok:
+    kenar yönteminin açık konturları levhayı yakalasa bile ~0 verir."""
+    f0 = load_config()["filters"]
+    pn = [PART_NO[p] for p in parts]
+    acc = {gi: {"long": [], "aspect": [], "extent": []} for gi in range(len(GROUPS))}
+    for key in set_keys:
+        w, h = frame_size(key)
+        cand, area, sign, _, _ = collect(key, pn)
+        idx = sign[:, 0].astype(int)
+        pr = box_props(cand[idx, 1:], area[idx])
+        inner = ~touches_border(cand[idx, 1:], w, h, f0["border_tol"])
+        for gi in range(len(GROUPS)):
+            g = cand[idx, 0] == gi
+            acc[gi]["long"] += pr["long"][g].tolist()
+            acc[gi]["aspect"] += pr["aspect"][g & inner].tolist()
+            acc[gi]["extent"] += pr["extent"][g].tolist()
+    th = {"min_side": f0["min_side"], "border_tol": f0["border_tol"],
+          "max_long": {}, "aspect": {}, "min_extent": {}, "dedupe_iou": dedupe_iou}
+    for gi, name in enumerate(GROUPS):
+        a = {k: np.array(v) for k, v in acc[gi].items()}
+        th["max_long"][name] = int(math.ceil(a["long"].max() * (1 + margin)))
+        th["aspect"][name] = [floor2(a["aspect"].min() / (1 + margin)), ceil2(a["aspect"].max() * (1 + margin))]
+        th["min_extent"][name] = None if name == "hiz_30" else floor2(a["extent"].min() / (1 + margin))
+    return th
+
+
+def open_filters(th, use):
+    """Sadece 'use' içindeki filtreler açık bir eşik kopyası (adım adım tablo için)."""
+    f = json.loads(json.dumps(th))
+    for name in GROUPS:
+        if "size" not in use:
+            f["max_long"][name] = 10 ** 9
+        if "aspect" not in use:
+            f["aspect"][name] = [0.0, 10.0 ** 9]
+        if "extent" not in use:
+            f["min_extent"][name] = None
+    return f
+
+
+def mask_fn(set_key, f, dedupe):
+    """Kayıt üzerinde detect.py'deki filtreleri (shape_mask, dedupe_mask) uygulayan fonksiyon."""
+    img_w, img_h = frame_size(set_key)
+
+    def fn(start, cand, area):
+        keep = np.zeros(len(cand), bool)
+        for gi, name in enumerate(GROUPS):
+            g = cand[:, 0] == gi
+            keep[g] = shape_mask(name, cand[g, 1:], area[g], f, img_w, img_h)
+        if dedupe is None:
+            return keep
+        out = keep.copy()
+        for i in range(len(start) - 1):
+            s, e = start[i], start[i + 1]
+            for gi in range(len(GROUPS)):
+                idx = np.where(keep[s:e] & (cand[s:e, 0] == gi))[0] + s
+                if len(idx) > 1:
+                    out[idx] = dedupe_mask(cand[idx, 1:], dedupe)
+        return out
+    return fn
+
+
+def run_filters(set_keys, margin, ious, stage, write_config):
+    """stage 'check': eşikler train'den, kayıp val'de. 'final': eşikler ve kayıp train + val."""
+    sel_parts, chk_parts = (["train"], ["val"]) if stage == "check" else (["train", "val"], ["train", "val"])
+    th = thresholds(set_keys, sel_parts, margin, ious[0])
+    print(f"\nAŞAMA {stage}: eşikler {'+'.join(sel_parts)} (pay %{margin * 100:.0f}, dışa yuvarlanmış), "
+          f"kayıp {'+'.join(chk_parts)}")
+    for name in GROUPS:
+        ex = "yok" if th["min_extent"][name] is None else f">= {th['min_extent'][name]}"
+        print(f"  {name:7s} uzun <= {th['max_long'][name]}  en-boy {th['aspect'][name]} (kenara değen muaf)  doluluk {ex}")
+    steps = [("filtresiz", [], None), ("+boyut", ["size"], None), ("+en-boy", ["size", "aspect"], None),
+             ("+doluluk", ["size", "aspect", "extent"], None)] + \
+            [(f"+tekrar {t}", ["size", "aspect", "extent"], t) for t in ious]
+    base = {}
+    print(f"  {'adım':16s} " + " ".join(f"{k[:14]:>22s}" for k in set_keys))
+    for label, use, dd in steps:
+        f = open_filters(th, use)
+        cells = []
+        for key in set_keys:
+            tp, total, mc, _ = score_mask(key, mask_fn(key, f, dd), chk_parts)
+            base.setdefault(key, tp)
+            cells.append(f"{tp:4d}/{total} k{base[key] - tp:+d} a{mc:6.0f}")
+        print(f"  {label:16s} " + " ".join(f"{c:>22s}" for c in cells), flush=True)
+    if write_config:
+        write_filters_config(th)
+    return th
+
+
+def write_filters_config(th):
+    """JSON'daki "filters" bölümünü hesaplanan eşiklerle değiştirir (dosyanın geri kalanına dokunmaz)."""
+    text = CONFIG_FILE.read_text(encoding="utf-8")
+    g = lambda d: "{" + ", ".join(f'"{k}": {json.dumps(d[k])}' for k in GROUPS) + "}"
+    block = ('"filters": {\n'
+             f'    "min_side": {th["min_side"]},\n'
+             f'    "border_tol": {th["border_tol"]},\n'
+             f'    "max_long": {g(th["max_long"])},\n'
+             f'    "aspect": {g(th["aspect"])},\n'
+             f'    "min_extent": {g(th["min_extent"])},\n'
+             f'    "dedupe_iou": {th["dedupe_iou"]}\n'
+             '  }')
+    new, n = re.subn(r'"filters":\s*\{[^{}]*(\{[^{}]*\}[^{}]*)*\}', block, text, count=1)
+    assert n == 1, "JSON'da filters bölümü bulunamadı"
+    json.loads(new)                                     # geçerli JSON mu?
+    CONFIG_FILE.write_text(new, encoding="utf-8", newline="\n")
+    print(f"\nYazıldı: {CONFIG_FILE} (filters)")
+
+
+# ---------------------------------------------------------------- doğrulama
+def verify(set_keys, n_spread, n_crowded):
+    """Kayıt üzerindeki hesap (bütün tabloların kaynağı) = gerçek karede detect() mı?
+    Her setten n_spread kare (aralıklı) + en kalabalık n_crowded kare. En kalabalık karelerde
+    filtrelerin süresi de ölçülür. JSON'daki filtre ya da detect.py değişince yeniden çalıştırılır."""
+    cfg = load_config()
+    f = cfg["filters"]
+    same = total = 0
+    crowded = []
+    for key in set_keys:
+        d = np.load(CACHE_DIR / f"{key}.npz")
+        start, cand, area = d["start"], d["cand"], d["area"]
+        if int(d["min_side"]) != f["min_side"]:
+            raise SystemExit(f"Kayıt min_side {int(d['min_side'])} ile alınmış, JSON'da {f['min_side']}: kaydı yenileyin.")
+        keep = mask_fn(key, f, f["dedupe_iou"])(start, cand, area)
+        counts = np.diff(start)
+        top = list(np.argsort(counts)[-n_crowded:]) if n_crowded else []
+        for i in list(np.linspace(0, len(counts) - 1, n_spread).astype(int)) + top:
+            sess, stem = str(d["frames"][i]).split("/")
+            img = read_image(RAW_DIR / sess / "rgb" / f"{stem}.jpg", cv2.IMREAD_COLOR)
+            s, e = start[i], start[i + 1]
+            expected = sorted(map(tuple, cand[s:e][keep[s:e], 1:].tolist()))
+            got = sorted(map(tuple, detect(img, cfg)))
+            same += expected == got
+            total += 1
+            if expected != got:
+                print(f"  FARKLI: {key} {sess}/{stem}  kayıt {len(expected)}  detect {len(got)}")
+            if i in top:
+                g = generate_candidates(img, cfg)
+                t0 = time.perf_counter()
+                for _ in range(3):
+                    apply_filters(g, cfg, img.shape)
+                crowded.append((key, int(counts[i]), (time.perf_counter() - t0) / 3 * 1000, len(got)))
+        print(f"  {key} tamam", flush=True)
+    print(f"\nAYNI: {same}/{total} kare  (kayıt üzerindeki hesap = gerçek karede detect())")
+    if crowded:
+        print("En kalabalık kareler: set, filtre öncesi aday (min_side sonrası), filtre süresi (ms), kalan aday")
+        for key, n, ms, k in sorted(crowded, key=lambda r: -r[1]):
+            print(f"  {key:18s} {n:6d}   {ms:6.1f} ms   {k:5d}")
+    return same == total
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Aday filtreleri: kayıt, etiketler, puanlama, istatistik, filtreler")
+    p.add_argument("--min-side", type=float, default=RULE["min_side"],
+                   help="değerlendirme: sayılan levhanın en küçük kısa kenarı (eval_detection ile aynı)")
+    p.add_argument("--match-iou", type=float, default=RULE["match_iou"],
+                   help="değerlendirme: eşleşme için IoU eşiği (eval_detection ile aynı)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("cache", help="bir setin adaylarını kaydet")
+    c.add_argument("--weather", required=True)
+    c.add_argument("--blur", type=float, required=True)
+    c.add_argument("--max-sessions", type=int, default=None, help="deneme için ilk N oturum")
+    lb = sub.add_parser("labels", help="kayıttaki karelerin etiketlerini bir kez kaydet")
+    lb.add_argument("--sets", nargs="+", default=None)
+    s = sub.add_parser("score", help="kayıtlı adayları puanla (sadece kayıttaki min_side)")
+    s.add_argument("--part", default="trainval", choices=["train", "val", "trainval"])
+    s.add_argument("--sets", nargs="+", default=None, help="ör. ClearNoon_b0 (varsayılan: hepsi)")
+    st = sub.add_parser("stats", help="levha adaylarının ölçüleri ve levha olmayanlarla karşılaştırma")
+    st.add_argument("--sets", nargs="+", default=None)
+    st.add_argument("--margin", type=float, default=0.20)
+    st.add_argument("--out", default=str(CACHE_DIR / "sign_candidate_props.csv"))
+    fl = sub.add_parser("filters", help="4d: filtreleri adım adım dene (check: train->val, final: train+val)")
+    fl.add_argument("--sets", nargs="+", default=None)
+    fl.add_argument("--margin", type=float, default=0.20)
+    fl.add_argument("--dedupe-iou", type=float, nargs="+", default=[0.97],
+                    help="ilk değer JSON'a yazılır; diğerleri sadece karşılaştırma için")
+    fl.add_argument("--stage", choices=["check", "final"], default="check")
+    fl.add_argument("--write-config", action="store_true", help="final eşikleri JSON'a yaz")
+    vf = sub.add_parser("verify", help="kayıt üzerindeki hesap = gerçek karede detect() mı? (+ en kalabalık karelerde süre)")
+    vf.add_argument("--sets", nargs="+", default=None)
+    vf.add_argument("--spread", type=int, default=12, help="set başına aralıklı kare sayısı")
+    vf.add_argument("--crowded", type=int, default=2, help="set başına en kalabalık kare sayısı")
+    a = p.parse_args(argv)
+    RULE["min_side"], RULE["match_iou"] = a.min_side, a.match_iou
+    if a.cmd == "cache":
+        cache(a.weather, a.blur, a.max_sessions)
+    elif a.cmd == "labels":
+        for k in a.sets or all_sets():
+            cache_labels(k)
+    elif a.cmd == "score":
+        parts = ["train", "val"] if a.part == "trainval" else [a.part]
+        print(f"parça: {a.part}   (bulunan / sayılan görünüm; karede ort. aday: test levhasız karelerde)")
+        for k in a.sets or all_sets():
+            tp, total, mc, n = score_mask(k, lambda st_, c_, ar_: np.ones(len(c_), bool), parts)
+            print(f"  {k:18s} {tp:5d} / {total:5d}   kaçan {total - tp:4d}   karede aday {mc:7.1f} ({n} kare)")
+    elif a.cmd == "stats":
+        stats(a.sets or all_sets(), a.margin, a.out)
+    elif a.cmd == "filters":
+        if a.write_config and a.stage != "final":
+            p.error("--write-config sadece --stage final ile kullanılır")
+        run_filters(a.sets or all_sets(), a.margin, a.dedupe_iou, a.stage, a.write_config)
+    elif a.cmd == "verify":
+        if not verify(a.sets or all_sets(), a.spread, a.crowded):
+            sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

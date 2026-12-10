@@ -63,6 +63,11 @@
     }
   },
   "filters": {
-    "min_side": 20
+    "min_side": 20,
+    "border_tol": 0,
+    "max_long": {"red": 239, "blue": 113, "hiz_30": 281},
+    "aspect": {"red": [0.5, 2.16], "blue": [0.53, 1.79], "hiz_30": [0.09, 2.2]},
+    "min_extent": {"red": 0.17, "blue": 0.1, "hiz_30": null},
+    "dedupe_iou": 0.97
   }
 }
