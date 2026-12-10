@@ -9,6 +9,11 @@ Mantık:
      (örtüşme <= --max-overlap) "levha değil" adayıdır.
   4) Bunlardan kare başına en fazla --per-frame tane rastgele seçilir
      (birbirinin kopyası olanlar atlanır). Bu sayı deneyle ayarlanacak bir parametredir.
+     --per-group K verilirse seçim renk grubuna göre yapılır (tabakalı örnekleme): her karede
+     kırmızı, mavi ve diğer gruplarından ayrı ayrı en fazla K tane. Rastgele seçimde adayların
+     çoğu "diğer" (yaprak, gri yüzey) olduğu için kırmızı ve mavi nesneler (P levhası, kırmızı
+     bina) neredeyse hiç seçilmez; tabakalı seçim bunları da modele gösterir.
+     Renk tanımı tespitle aynı: image_processing.json eşikleri + masks.color_mask.
   5) Sonuç CSV: dataset_index ile aynı sütunlar (cls = 0), yani load_crop / build_xy
      bu satırları doğrudan okuyabilir.
 
@@ -19,6 +24,7 @@ aslında levhanın parçasıdır; bu ölçüde 1 çıkar ve atılır.
 Kullanım (repo kökünden):
   python -m src.integration.make_negatives --detector random --weather ClearNoon --blur 0
   python -m src.integration.make_negatives --detector src.image_processing.detect:detect --per-frame 5
+  python -m src.integration.make_negatives --detector src.image_processing.detect:detect --per-group 3
 """
 import argparse
 import csv
@@ -32,10 +38,13 @@ import numpy as np
 
 from src.evaluation.eval_detection import iter_sessions, load_detector
 from src.feature_extraction.preprocess import read_image, write_image
+from src.image_processing.config import load_config
+from src.image_processing.masks import color_mask
 from src.machine_learning.dataset_index import FIELDS, RAW_DIR, SPLIT_FILE, load_split
 
 OUT_DIR = Path("experiments/results/negatives")
-EXTRA_FIELDS = ["part", "source"]
+EXTRA_FIELDS = ["part", "source", "group"]
+GROUPS = ("red", "blue", "other")
 
 
 # ---------------------------------------------------------------- kutu yardımcıları
@@ -86,8 +95,36 @@ def frame_part(signs, split):
     return parts.pop() if len(parts) == 1 and None not in parts else None
 
 
-def pick_negatives(dets, signs, w, h, k, max_overlap, min_side, rng):
-    """Levhalara değmeyen adaylardan en fazla k tane, birbirinin kopyası olmayan seçer."""
+def color_group(hsv, b, cfg, min_frac):
+    """Kesitteki kırmızı / mavi piksel oranına göre grup: "red", "blue" ya da "other".
+    İki renk de min_frac'ın altındaysa "other"; ikisi de üstündeyse oranı büyük olan."""
+    crop = hsv[b[1]:b[3], b[0]:b[2]]
+    frac = {}
+    for name in ("red", "blue"):
+        c = cfg["color_masks"][name]
+        frac[name] = color_mask(crop, c["h_ranges"], c["s_min"], c["v_min"]).mean()
+    best = max(frac, key=frac.get)
+    return best if frac[best] >= min_frac else "other"
+
+
+def sample(pool, k, rng, taken):
+    """pool'dan rastgele en fazla k kutu seçer; seçilenlerin ve taken'daki kutuların
+    kopyası (IoU >= 0,5) olanları atlar."""
+    rng.shuffle(pool)
+    out = []
+    for b in pool:
+        if len(out) >= k:
+            break
+        if all(iou(b, c) < 0.5 for c in taken + out):
+            out.append(b)
+    return out
+
+
+def pick_negatives(dets, signs, w, h, k, max_overlap, min_side, rng,
+                   per_group=None, hsv=None, cfg=None, min_frac=0.1):
+    """Levhalara değmeyen adaylardan seçer. Dönüş: ([(kutu, grup), ...], havuz büyüklüğü).
+    per_group yoksa: hepsinden en fazla k tane (grup ""). Varsa: her renk grubundan
+    en fazla per_group tane."""
     pool = []
     for d in dets:
         b = clip_box(d, w, h)
@@ -96,19 +133,24 @@ def pick_negatives(dets, signs, w, h, k, max_overlap, min_side, rng):
         if any(overlap_min(b, s["box"]) > max_overlap for s in signs):
             continue
         pool.append(b)
-    rng.shuffle(pool)
-    chosen = []
+
+    if per_group is None:
+        return [(b, "") for b in sample(pool, k, rng, [])], len(pool)
+
+    by_group = {g: [] for g in GROUPS}
     for b in pool:
-        if len(chosen) >= k:
-            break
-        if all(iou(b, c) < 0.5 for c in chosen):
-            chosen.append(b)
+        by_group[color_group(hsv, b, cfg, min_frac)].append(b)
+    chosen = []
+    for g in GROUPS:
+        taken = [b for b, _ in chosen]
+        chosen += [(b, g) for b in sample(by_group[g], per_group, rng, taken)]
     return chosen, len(pool)
 
 
 def save_preview(rows, raw_dir, path, n=60, size=64, seed=0):
     """Rastgele n kesiti bir ızgarada tek resim olarak kaydeder (gözle kontrol için)."""
     rows = random.Random(seed).sample(rows, min(n, len(rows)))
+    rows.sort(key=lambda r: r["group"])             # aynı gruptakiler yan yana dursun
     tiles = []
     for r in rows:
         img = read_image(Path(raw_dir) / r["image"])
@@ -131,6 +173,10 @@ def main(argv=None):
     p.add_argument("--blur", type=float, default=None)
     p.add_argument("--step", type=int, default=5, help="her N. kare")
     p.add_argument("--per-frame", type=int, default=5, help="kare başına en fazla kaç örnek (ayarlanacak)")
+    p.add_argument("--per-group", type=int, default=None,
+                   help="renk grubuna göre seçim: her karede kırmızı/mavi/diğer gruplarından en fazla K")
+    p.add_argument("--min-frac", type=float, default=0.1,
+                   help="kesitin bu oranı kırmızı (mavi) ise kırmızı (mavi) grubuna girer")
     p.add_argument("--max-overlap", type=float, default=0.1, help="levhayla izin verilen en fazla örtüşme")
     p.add_argument("--min-side", type=int, default=20)
     p.add_argument("--seed", type=int, default=0)
@@ -140,6 +186,7 @@ def main(argv=None):
     args = p.parse_args(argv)
 
     split = load_split(SPLIT_FILE)
+    cfg = load_config() if args.per_group else None
     rng = random.Random(args.seed)
     if args.detector == "random":
         rnd = random_detector(args.seed)
@@ -149,7 +196,8 @@ def main(argv=None):
 
     rows, n_frames, n_used, n_pool = [], 0, 0, 0
     sessions = list(iter_sessions(args.raw, args.weather, args.blur))
-    print(f"{len(sessions)} oturum, parça: {args.part}, tespit: {args.detector}, kare başına: {args.per_frame}")
+    how = f"her gruptan {args.per_group}" if args.per_group else f"kare başına {args.per_frame}"
+    print(f"{len(sessions)} oturum, parça: {args.part}, tespit: {args.detector}, seçim: {how}")
     for i, (sess, meta) in enumerate(sessions, 1):
         print(f"  {i}/{len(sessions)} {sess.name}")
         for lf in sorted((sess / "labels").glob("*.json"))[::args.step]:
@@ -163,10 +211,12 @@ def main(argv=None):
                 continue
             n_used += 1
             h, w = img.shape[:2]
+            hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV) if args.per_group else None
             chosen, pool = pick_negatives(detect(img, signs), signs, w, h, args.per_frame,
-                                          args.max_overlap, args.min_side, rng)
+                                          args.max_overlap, args.min_side, rng,
+                                          args.per_group, hsv, cfg, args.min_frac)
             n_pool += pool
-            for b in chosen:
+            for b, group in chosen:
                 rows.append({
                     "session": sess.name, "image": f"{sess.name}/rgb/{lf.stem}.jpg",
                     "map": meta.get("map"), "weather": meta.get("weather"),
@@ -174,11 +224,12 @@ def main(argv=None):
                     "key": f"bg@{sess.name}", "cls": 0,
                     "x1": b[0], "y1": b[1], "x2": b[2], "y2": b[3],
                     "distance": "", "cos": "", "occlusion": "", "speed": label.get("speed"),
-                    "part": args.part, "source": args.detector,
+                    "part": args.part, "source": args.detector, "group": group,
                 })
 
     det_name = "random" if args.detector == "random" else args.detector.split(":")[0].split(".")[-1]
-    tag = args.tag or f"{det_name}_{args.part}_k{args.per_frame}"
+    k = f"g{args.per_group}" if args.per_group else f"k{args.per_frame}"
+    tag = args.tag or f"{det_name}_{args.part}_{k}"
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     out = OUT_DIR / f"{tag}.csv"
     with out.open("w", newline="", encoding="utf-8") as f:
@@ -190,7 +241,7 @@ def main(argv=None):
     if n_used:
         print(f"Kare başına levhaya değmeyen aday: ort {n_pool / n_used:.1f}")
     print(f"Sınıf 0 örneği: {len(rows)}")
-    for col in ("map", "weather"):
+    for col in ("map", "weather", "group"):
         print(f"  {col}: {dict(Counter(r[col] for r in rows))}")
     print(f"Yazıldı: {out}")
     if args.preview and rows:

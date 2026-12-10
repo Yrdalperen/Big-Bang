@@ -12,9 +12,13 @@ Puanlama pipeline.py ile aynı kurallarla yapılır:
   2) Sınıf bazında en iyi eşikler ve birlikte verdikleri sonuç
   3) Teşhis: her sınıfın gerçek levhaları için model ne dedi (doğru / sınıf 0 / başka sınıf / aday yok)
   Dosyalar: <sonuç klasörü>/pr_curve.csv, pr_curve.json (ve matplotlib varsa pr_curve.png)
+  4) (--gallery N) Gözle kontrol için iki resim:
+       gallery_fp.jpg      en yüksek güvenli N yanlış alarm (--gallery-thr üstü), çevresiyle
+       gallery_<sınıf>.jpg  --gallery-class sınıfının gerçek levhaları ve modelin dediği
 
 Kullanım (repo kökünden):
   python -m src.evaluation.pr_curve rf_hog-hsv2_neg-detect_detect_val
+  python -m src.evaluation.pr_curve negbal_log --gallery 40 --gallery-class 5
 """
 import argparse
 import csv
@@ -22,11 +26,16 @@ import json
 import statistics
 from collections import Counter, defaultdict
 from pathlib import Path
+import cv2
+import numpy as np
 
+from experiments.scripts.measure_image_processing import frames
 from src.evaluation.detection_metrics import iou, match_boxes, precision_recall_f1
 from src.machine_learning.base_classifier import SINIF_ADLARI
+from src.feature_extraction.preprocess import read_image, write_image
 
 RESULTS_DIR = Path("experiments/results/pipeline")
+RAW_DIR = Path("data/raw")
 CLASSES = [1, 2, 3, 4, 5]
 THRESHOLDS = [round(0.05 * i, 2) for i in range(20)]     # 0.00, 0.05, ..., 0.95
 
@@ -40,8 +49,11 @@ def short_side(b):
     return min(b[2] - b[0], b[3] - b[1])
 
 
-def score(frames, thr, iou_thr, min_side):
-    """thr: sınıf -> eşik. Dönüş: sınıf bazında {"tp", "fp", "fn"} (+ "all")."""
+def score(frames, thr, iou_thr, min_side, fp_out=None):
+    """thr: sınıf -> eşik. Dönüş: sınıf bazında {"tp", "fp", "fn"} (+ "all").
+    fp_out: liste verilirse her yanlış alarm (kare, tahmin) olarak buna eklenir."""
+
+
     res = defaultdict(Counter)
     for fr in frames:
         gt = fr["gt"]
@@ -56,6 +68,8 @@ def score(frames, thr, iou_thr, min_side):
                 res[gt[i][4]]["tp"] += 1
             else:                                   # kutu doğru, sınıf yanlış
                 res[kept[j][4]]["fp"] += 1
+                if fp_out is not None:
+                    fp_out.append((fr, kept[j]))
         for i, g in enumerate(gt):
             if i not in hit:
                 res[g[4]]["fn"] += 1
@@ -65,6 +79,8 @@ def score(frames, thr, iou_thr, min_side):
             if any(iou(p[:4], b) >= iou_thr for b in fr["ignore"]):
                 continue
             res[p[4]]["fp"] += 1
+            if fp_out is not None:
+                fp_out.append((fr, p))
     for c in CLASSES:
         res["all"].update(res[c])
     return res
@@ -94,12 +110,77 @@ def diagnose(frames, iou_thr):
                 out[g[4]][f"{SINIF_ADLARI[best[4]]} dedi"].append(best[5])
     return out
 
+def tile(fr, box, text, raw_dir, size=128, margin=1.0, color=(0, 0, 255)):
+    """Kutuyu çevresiyle (her yandan kutu boyunun `margin` katı) keser, kutuyu çizer,
+    altına yazıyı ekler. Çevre önemli: kutunun içi tek başına ne olduğunu anlatmayabilir."""
+    img = read_image(Path(raw_dir) / fr["session"] / "rgb" / f"{fr['frame']}.jpg")
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = map(int, box[:4])
+    mx, my = int((x2 - x1) * margin), int((y2 - y1) * margin)
+    cx1, cy1, cx2, cy2 = max(0, x1 - mx), max(0, y1 - my), min(w, x2 + mx), min(h, y2 + my)
+    crop = img[cy1:cy2, cx1:cx2].copy()
+    cv2.rectangle(crop, (x1 - cx1, y1 - cy1), (x2 - cx1, y2 - cy1), color, 1)
+    s = size / max(crop.shape[:2])
+    crop = cv2.resize(crop, (max(1, int(crop.shape[1] * s)), max(1, int(crop.shape[0] * s))))
+    out = np.zeros((size + 16, size, 3), np.uint8)
+    out[:crop.shape[0], :crop.shape[1]] = crop
+    text = text.encode("ascii", "ignore").decode()    # cv2.putText Türkçe harf çizemez
+    cv2.putText(out, text, (2, size + 12), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (255, 255, 255), 1,
+                cv2.LINE_AA)
+    return out
 
+
+def grid(tiles, cols=8):
+    if not tiles:
+        return None
+    blank = np.zeros_like(tiles[0])
+    tiles = tiles + [blank] * (-len(tiles) % cols)
+    return np.vstack([np.hstack(tiles[i:i + cols]) for i in range(0, len(tiles), cols)])
+
+
+def galleries(frames, run_dir, n, thr, cls, iou_thr, min_side, raw_dir):
+    """gallery_fp.jpg ve gallery_<sınıf>.jpg dosyalarını yazar."""
+    fps = []
+    score(frames, {c: thr for c in CLASSES}, iou_thr, min_side, fp_out=fps)
+    fps.sort(key=lambda x: -x[1][5])                # en emin yanlış alarmlar önce
+    tiles = [tile(fr, p, f"{SINIF_ADLARI[p[4]]} {p[5]:.2f}", raw_dir) for fr, p in fps[:n]]
+    g = grid(tiles)
+    if g is not None:
+        write_image(run_dir / "gallery_fp.jpg", g)
+        print(f"Galeri: {run_dir / 'gallery_fp.jpg'}  ({len(tiles)}/{len(fps)} yanlış alarm, eşik {thr})")
+
+    if cls:
+        tiles = []
+        for fr in frames:
+            for gt in fr["gt"]:
+                if gt[4] != cls:
+                    continue
+                best = max(fr["preds"], key=lambda p: iou(gt[:4], p[:4]), default=None)
+                if best is None or iou(gt[:4], best[:4]) < iou_thr:
+                    text, color = "aday yok", (0, 0, 255)
+                else:
+                    name = "levha degil" if best[4] == 0 else SINIF_ADLARI[best[4]]
+                    text = f"{name} {best[5]:.2f}"
+                    color = (0, 200, 0) if best[4] == cls else (0, 0, 255)
+                tiles.append(tile(fr, gt, text, raw_dir, color=color))
+        g = grid(tiles[:n])
+        if g is not None:
+            name = SINIF_ADLARI[cls].encode("ascii", "ignore").decode().replace(" ", "_")
+            write_image(run_dir / f"gallery_{name}.jpg", g)
+            print(f"Galeri: {run_dir / f'gallery_{name}.jpg'}  ({min(n, len(tiles))} levha; "
+                  "yeşil = doğru, kırmızı = yanlış/kaçırılan)")
+
+            
 def main(argv=None):
     p = argparse.ArgumentParser(description="Güven eşiği analizi (preds.jsonl)")
     p.add_argument("run", help="pipeline sonuç klasörünün adı (tag) ya da yolu")
     p.add_argument("--iou", type=float, default=0.5)
     p.add_argument("--min-side", type=float, default=20)
+    p.add_argument("--gallery", type=int, default=0, help="galeri resimlerinde en fazla kaç kesit (0 = yok)")
+    p.add_argument("--gallery-thr", type=float, default=0.5, help="galerideki yanlış alarmlar için eşik")
+    p.add_argument("--gallery-class", type=int, default=None,
+                   help="gerçek levhaları galeride gösterilecek sınıf (1 dur ... 5 kasis)")
+    p.add_argument("--raw", default=str(RAW_DIR))
     args = p.parse_args(argv)
 
     run_dir = Path(args.run) if Path(args.run).exists() else RESULTS_DIR / args.run
@@ -175,6 +256,9 @@ def main(argv=None):
     except ImportError:
         print("\n(matplotlib yok: grafik çizilmedi, pr_curve.csv yazıldı)")
     print(f"Kaydedildi: {run_dir / 'pr_curve.csv'}, pr_curve.json")
+    if args.gallery:
+        galleries(frames, run_dir, args.gallery, args.gallery_thr, args.gallery_class,
+                  args.iou, args.min_side, args.raw)
 
 
 if __name__ == "__main__":
