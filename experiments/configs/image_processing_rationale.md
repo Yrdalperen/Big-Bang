@@ -53,6 +53,11 @@ IoU ≥ 0,5 veriyorsa levha "bulunabilir" sayılır.
 | `preprocess.clahe` | V kanalında bölgesel kontrast eşitleme. **Kapalı; değerler ölçülmedi** (OpenCV'de yaygın başlangıç değerleri). Açılırsa bütün eşikler yeniden ölçülmeli. |
 | `preprocess.roi` | İlgi bölgesi: karenin sadece bu oranlar (0–1) arasındaki kısmı işlenir. **Kapalı; değerler henüz ölçülmedi** (0–1 = bütün kare). |
 | `filters.min_side` | Kısa kenarı bu değerden (piksel) küçük adaylar atılır. Değerlendirme kuralıyla aynı tutuldu (bkz. "Aday filtreleri" bölümü). |
+| `filters.border_tol` | Kare kenarına bu kadar piksel yakın kutular "kenara değen" sayılır ve en-boy filtresinden muaftır. |
+| `filters.max_long` | Renk grubu başına: uzun kenarı bu değerden (piksel) büyük adaylar atılır. |
+| `filters.aspect` | Renk grubu başına: en-boy (genişlik / yükseklik) aralığı; dışındaki adaylar atılır (kenara değenler hariç). |
+| `filters.min_extent` | Renk grubu başına: doluluğu (bölge alanı / kutu alanı, ekipteki adıyla extent) bu değerden düşük adaylar atılır. `null` = uygulanmaz. |
+| `filters.dedupe_iou` | Tekrarları birleştirme: aynı grupta kendinden önce gelen bir kutuyla IoU bu değere eşit ya da büyükse kutu atılır. |
 
 ## 3. Kırmızı maske (Dur, Yol Ver, Kasis)
 
@@ -244,6 +249,77 @@ python -m src.evaluation.eval_detection --detector src.image_processing.detect:d
   ne kadar arttığı ölçülecek. 2. seçenek (hız sorunu çıkarsa): 14 (her sette en fazla 1 kayıp).
 - 20'den yüksek değerler kare bazında sonucu sadece düşürebilir (aday silmek yeni eşleşme eklemez).
 
+### Boyut, en-boy, doluluk ve tekrar filtreleri (10 Aralık)
+
+Gözle kontrolde (filtresiz adaylar çizildi) dört tür yanlış aday görüldü; her filtre birini hedefler:
+dev kutular (gökyüzü, yarım kare) → boyut; ince uzun kutular (tel, direk, yol çizgisi) → en-boy;
+dağınık lekeler (yaprak) → doluluk; aynı nesnede iç içe kutular (kenar, MSER ve gri maske aynı yeri
+ayrı ayrı bulur) → tekrarları birleştirme.
+
+**Nasıl ölçüldü:** `experiments/scripts/measure_filters.py`. Adaylar 6 setin bütün karelerinde bir kez
+kaydedildi (min_side 20 sonrası). Kayıtla yapılan puanlama, değerlendirme betiğinin sayılarını
+birebir tutturdu (1.119, 1.118, 1.128, 1.129, 1.108, 1.123 / 1.165). Filtreler `src/image_processing/detect.py`
+içindedir; ölçüm betiği aynı fonksiyonları çağırır (gerçek karelerde `detect()` ile kayıt üzerindeki
+hesap 84/84 karede birebir aynı; her setten 12 aralıklı + en kalabalık 2 kare; kaynak:
+`measure_filters.py verify`).
+
+**Eşik kuralı (ölçümden önce konuldu):**
+- **Sıfır kayıp:** her eşik, ayar levhalarındaki (train + val) her bulunan görünümün **en yüksek IoU'lu
+  adayını** korur. Tek aday seçilir, çünkü filtreler birlikte uygulanır: her filtre ayrı bir adayı
+  korursa hepsi birlikte levhayı kaybettirebilir. Kayıp her zaman değerlendirmenin birebir eşleştirmesiyle sayılır.
+- **Pay %20, bütün gruplarda ve ölçülerde:** eşik, verideki en uç değerin %20 dışına konur ve dışa doğru
+  yuvarlanır (alt sınır aşağı, üst sınır yukarı).
+- **Önce train ile seç, val'de kontrol et:** %10 pay train'den seçildiğinde 30 grubunda 3 val görünümü
+  eşik dışında kaldı (val'de 234 piksellik yakın bir Yol Ver; train'de en büyük 207). Pay bütün gruplar
+  için %20'ye çıkarıldı; train'den seçilen %20 paylı eşikler val'de 6 setin hiçbirinde kayıp vermedi.
+  Bu karar val görüldükten sonra verildiği için val kısmen ayar verisine dönüşmüştür; el değmemiş
+  kontrol test parçasında, en sonda bir kez yapılacaktır.
+- **Son eşikler train + val'den**, betik tarafından hesaplanıp JSON'a yazılır (`--write-config`); elle yazılmaz.
+
+**Gruplara özel kararlar:**
+- **En-boy, kenara değen adaylara uygulanmaz:** kare kenarında kesilen levha ince bir dilim gibi görünür
+  (ör. etiket 22 × 180 piksel). `border_tol` 2 piksel de denendi: daha çok levha olmayan adayı muaf
+  tuttuğu için toplamda kötü çıktı (Temel sette 555 yerine 565 aday); 0 kullanılıyor.
+- **30 grubunda doluluk yok:** kenar yönteminin açık konturları levhayı yakalasa bile alanı ~0 verir
+  (sağanakta 30 levhası, doluluk 0,003). Yöntem bilgisi kayda eklenirse doluluk sadece MSER ve gri
+  maskeye uygulanabilir.
+- **Kırmızıda doluluk düşük kalır:** Yol Ver ve Kasis içi beyaz, kenarı kırmızı üçgenler; kırmızı maskede
+  çerçeve gibi görünür (doluluk 0,22'ye kadar).
+
+**Son eşikler (JSON'daki değerler):**
+
+| Grup | Uzun kenar | En-boy | Doluluk |
+|---|---|---|---|
+| Kırmızı | ≤ 239 | 0,50 – 2,16 | ≥ 0,17 |
+| Mavi | ≤ 113 | 0,53 – 1,79 | ≥ 0,10 |
+| 30 grubu | ≤ 281 | 0,09 – 2,20 | — |
+
+Tekrar eşiği: **0,97** (aynı grup içinde).
+
+**Her adımın katkısı** (train + val, 6 set; karede ortalama aday, test levhası olmayan karelerde):
+
+| Adım | Temel | Bulanık | Gün batımı | Bulutlu | Sağanak | Islak | Kayıp |
+|---|---|---|---|---|---|---|---|
+| Filtresiz (min_side 20) | 668 | 603 | 481 | 361 | 196 | 638 | — |
+| + boyut | 637 | 571 | 459 | 338 | 180 | 607 | 0 |
+| + en-boy | 561 | 495 | 417 | 290 | 152 | 534 | 0 |
+| + doluluk | 561 | 494 | 417 | 290 | 152 | 534 | 0 |
+| **+ tekrar 0,97** | **376** | **343** | **280** | **218** | **116** | **360** | **0** |
+| + tekrar 0,95 (2. seçenek) | 326 | 295 | 244 | 197 | 104 | 313 | 2 |
+
+Karede ortalama aday ~491'den ~282'ye iner (~%43). Kare bazında bulunan sayılar filtresizle aynıdır.
+
+**2. seçenek (sadece hız sorunu çıkarsa):** tekrar 0,95 → ~246 aday, 6.990 görünümden 2'si kaybolur
+(sağanak ve ıslakta birer; nedenleri kullanılmadan önce incelenecek).
+
+**Bilinen durum:**
+- Kalan adayların çoğu 30 grubunda (bitki lekeleri, yol yüzeyi). Bunları ayırabilecek seçenekler
+  (kutu içi beyazlık oranı, ROI) hız sorunu çıkarsa denenecek.
+- Tekrar filtresi kutuları ikişer karşılaştırır; en kalabalık karelerde (filtre öncesi ~2.200 aday)
+  filtrelerin süresi ~20–31 ms (Linux sanal makine), sıradan karelerde birkaç ms.
+- Filtreler adayları değiştirdiği için "levha değil" örnekleri (`src/integration/make_negatives.py`)
+  yeniden üretilmelidir.
+
 ## 8. Hava koşullarında karşılaştırma
 
 Tartışmalı seçenekler 6 sette ölçüldü. Her sette **aynı ayar levhaları** (train + val) kullanıldı;
@@ -294,7 +370,9 @@ Kaynak: `python experiments/scripts/measure_image_processing.py compare_colors -
 - **IoU 0,5** çalışma değeri. Proje eşiği farklıysa sonuçlar değişir.
 - **Şekil kuralları henüz yok.** Basit köşe sayımı (`approxPolyDP`) Dur levhasında çalışıyor ama
   üçgenlerde (Yol Ver, Kasis) güvenilir değil. (Kaynak: `python experiments/scripts/measure_image_processing.py corners`)
-- **Hız henüz ölçülmedi.** Özellikle MSER delta 3 ve aday sayısı canlı sistemde ölçülecek.
+- **Hız henüz kayıt altına alınmadı.** Filtre sonrası kare başına süre (ortalama ve p95) 6 sette ölçülecek;
+  MSER delta 3 ve tekrar filtresinin en kalabalık karelerdeki süresi buna dahil. Karede aday sayısı ölçüldü
+  (bkz. "Aday filtreleri").
 
 ## 10. Sonuçları tekrar üretmek
 
@@ -307,6 +385,21 @@ python experiments/scripts/measure_image_processing.py <bölüm>
 
 Bölümler: `compare_colors`, `red_sv`, `red_h`, `blue`, `morphology`, `corners`, `hiz30_gray`,
 `hiz30_edge`, `hiz30_mser --step 2`, `hiz30_union`. Başka bir set için `--set <set>` eklenir. Ayrıntılar betiğin başındaki açıklamada.
+
+Aday filtreleri (gerekli: bütün 6 set):
+
+```
+python -u experiments/scripts/measure_filters.py cache --weather <W> --blur <B>   (her set için)
+python experiments/scripts/measure_filters.py labels
+python experiments/scripts/measure_filters.py score
+python experiments/scripts/measure_filters.py stats
+python experiments/scripts/measure_filters.py filters --stage check
+python experiments/scripts/measure_filters.py filters --stage final --dedupe-iou 0.97 0.95 --write-config
+python experiments/scripts/measure_filters.py verify
+```
+
+`verify`, JSON'daki filtreler ya da `src/image_processing/detect.py` her değiştiğinde yeniden çalıştırılır:
+"AYNI" değilse tablolar artık canlı kodu anlatmıyordur.
 
 Ayrım `experiments/configs/split_v1.json` dosyasından okunur; dosyayı üreten kod
 `src/machine_learning/dataset_index.py`.
