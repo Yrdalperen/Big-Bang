@@ -87,7 +87,7 @@ class TestRed(unittest.TestCase):
         shape = octagon(160, 120, 40)
         cv2.fillPoly(img, [shape], RED)
         x, y, w, h = cv2.boundingRect(shape)            # çizilen şeklin gerçek sınırı
-        boxes = red_candidates(prepare(img)["hsv"], self.cfg)
+        boxes, _ = red_candidates(prepare(img)["hsv"], self.cfg)
         self.assertEqual(len(boxes), 1)
         self.assertGreater(iou(boxes[0], [x, y, x + w, y + h]), 0.9)
 
@@ -100,7 +100,7 @@ class TestRed(unittest.TestCase):
         img = canvas()
         cv2.rectangle(img, (20, 20), (80, 80), (0, 200, 0), -1)      # yeşil
         cv2.rectangle(img, (200, 20), (260, 80), (0, 0, 50), -1)     # çok karanlık kırmızı (V < 80)
-        self.assertEqual(red_candidates(prepare(img)["hsv"], self.cfg), [])
+        self.assertEqual(red_candidates(prepare(img)["hsv"], self.cfg)[0], [])
 
 
 class TestBlue(unittest.TestCase):
@@ -117,15 +117,15 @@ class TestBlue(unittest.TestCase):
         p = prepare(img)
         n_parts = cv2.connectedComponents(blue_mask(p["hsv"], self.cfg), connectivity=8)[0] - 1
         self.assertGreaterEqual(n_parts, 2)              # gerçekten parçalara bölünmüş olmalı
-        boxes = blue_candidates(p["hsv"], self.cfg)
+        boxes, _ = blue_candidates(p["hsv"], self.cfg)
         self.assertTrue(any(iou(b, [120, 80, 201, 161]) > 0.9 for b in boxes))
 
     def test_far_parts_not_grouped(self):
-        boxes = group_boxes([[0, 0, 10, 10], [100, 100, 110, 110]], alpha=0.5)
+        boxes, _ = group_boxes([[0, 0, 10, 10], [100, 100, 110, 110]], alpha=0.5)
         self.assertEqual(len(boxes), 2)
 
     def test_empty_frame(self):
-        self.assertEqual(blue_candidates(prepare(canvas())["hsv"], self.cfg), [])
+        self.assertEqual(blue_candidates(prepare(canvas())["hsv"], self.cfg)[0], [])
 
 
 class TestHiz30(unittest.TestCase):
@@ -135,7 +135,7 @@ class TestHiz30(unittest.TestCase):
         cv2.rectangle(img, (130, 60), (190, 180), (20, 20, 20), 2)
         cv2.putText(img, "30", (138, 135), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (20, 20, 20), 3)
         p = prepare(img)
-        boxes = hiz30_candidates(p["gray"], p["hsv"], load_config())
+        boxes, _ = hiz30_candidates(p["gray"], p["hsv"], load_config())
         self.assertTrue(any(iou(b, [130, 60, 191, 181]) > 0.8 for b in boxes))
 
 
@@ -191,7 +191,56 @@ class TestDetect(unittest.TestCase):
         groups = generate_candidates(img, cfg)
         self.assertEqual(set(groups), {"red", "blue", "hiz_30"})
         # ROI açıkken de kutu tam karenin koordinatında dönmeli
-        self.assertTrue(any(iou(b, [x, y, x + w, y + h]) > 0.9 for b in groups["red"]))
+        self.assertTrue(any(iou(b, [x, y, x + w, y + h]) > 0.9 for b in groups["red"]["boxes"]))
+
+
+class TestAreas(unittest.TestCase):
+    """Bölge alanları (doluluk filtresi için): kutu sayısıyla aynı uzunlukta ve doğru değerde mi?"""
+
+    def setUp(self):
+        self.cfg = load_config()
+
+    def test_red_square_area_and_fill(self):
+        img = canvas()
+        cv2.rectangle(img, (100, 100), (139, 139), RED, -1)            # 40 x 40 dolu kare
+        boxes, areas = red_candidates(prepare(img)["hsv"], self.cfg)
+        i = boxes.index([100, 100, 140, 140])
+        self.assertEqual(areas[i], 1600)                                # doluluk = 1600 / 1600 = 1,0
+
+    def test_red_area_equals_mask_pixels(self):
+        # Alan = maskedeki piksel sayısı, birebir (tahmini eşik yok)
+        img = canvas()
+        cv2.rectangle(img, (100, 100), (139, 139), RED, 2)             # içi boş çerçeve, tek leke
+        hsv = prepare(img)["hsv"]
+        boxes, areas = red_candidates(hsv, self.cfg)
+        self.assertEqual(len(boxes), 1)
+        self.assertEqual(areas[0], cv2.countNonZero(red_mask(hsv, self.cfg)))
+
+    def test_ring_fill_lower_than_filled(self):
+        # Aynı boyda içi boş çerçevenin doluluğu, dolu karenin doluluğunun yarısından az olmalı
+        def fill(thickness):
+            img = canvas()
+            cv2.rectangle(img, (100, 100), (139, 139), RED, thickness)
+            boxes, areas = red_candidates(prepare(img)["hsv"], self.cfg)
+            b = boxes[0]
+            return areas[0] / ((b[2] - b[0]) * (b[3] - b[1]))
+        self.assertLess(fill(2), 0.5 * fill(-1))                        # -1 = dolu kare
+
+    def test_group_area_is_sum_of_parts(self):
+        boxes, areas = group_boxes([[0, 0, 10, 10], [12, 0, 22, 10]], alpha=0.5, areas=[30, 40])
+        self.assertEqual(boxes, [[0, 0, 22, 10]])
+        self.assertEqual(areas, [70])
+
+    def test_lengths_match(self):
+        img = canvas()
+        cv2.fillPoly(img, [octagon(160, 120, 40)], RED)
+        cv2.rectangle(img, (20, 20), (80, 140), WHITE, -1)
+        groups = generate_candidates(img, self.cfg)
+        for g in groups.values():
+            self.assertEqual(len(g["boxes"]), len(g["areas"]))
+            for b, a in zip(g["boxes"], g["areas"]):
+                self.assertGreaterEqual(a, 0)
+                self.assertLessEqual(a, (b[2] - b[0]) * (b[3] - b[1]))   # alan kutudan büyük olamaz
 
 
 if __name__ == "__main__":

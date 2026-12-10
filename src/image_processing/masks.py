@@ -9,6 +9,8 @@ Bütün değerler experiments/configs/image_processing.json'dan gelir. Seçilme 
 experiments/scripts/measure_image_processing.py (aynı hesaplar).
 
 Kutu biçimi her yerde [x1, y1, x2, y2] (etiketlerle ve değerlendirme betiğiyle aynı).
+Aday fonksiyonları (boxes, areas) döndürür: areas[i] = i. adayın bölge alanı (piksel), yani kutunun
+içinde gerçekten adaya ait olan kısım. Doluluk filtresi için: doluluk = alan / kutu alanı.
 """
 from functools import lru_cache
 
@@ -46,10 +48,12 @@ def component_boxes(mask):
            [int(a) for a in stats[1:, 4]]
 
 
-def group_boxes(boxes, alpha):
+def group_boxes(boxes, alpha, areas=None):
     """Yakınlık gruplaması: iki kutu arasındaki yatay ve dikey boşluk, ikisinden büyük
     olanın yüksekliğinin alpha katından küçükse aynı gruba girer (zincirleme).
-    Her grubun dış kutusu bir aday olur."""
+    Her grubun dış kutusu bir aday olur; grubun alanı parçaların alanlarının toplamıdır.
+    Dönüş: (kutular, alanlar)."""
+    areas = areas if areas is not None else [0] * len(boxes)
     n = len(boxes)
     parent = list(range(n))
 
@@ -70,9 +74,11 @@ def group_boxes(boxes, alpha):
                 parent[find(i)] = find(j)
     groups = {}
     for i in range(n):
-        groups.setdefault(find(i), []).append(boxes[i])
-    return [[min(b[0] for b in g), min(b[1] for b in g), max(b[2] for b in g), max(b[3] for b in g)]
-            for g in groups.values()]
+        groups.setdefault(find(i), []).append(i)
+    out_boxes = [[min(boxes[i][0] for i in g), min(boxes[i][1] for i in g),
+                  max(boxes[i][2] for i in g), max(boxes[i][3] for i in g)] for g in groups.values()]
+    out_areas = [sum(areas[i] for i in g) for g in groups.values()]
+    return out_boxes, out_areas
 
 
 # ---------------------------------------------------------------- renkli levhalar
@@ -88,23 +94,24 @@ def blue_mask(hsv, cfg):
 
 
 def red_candidates(hsv, cfg):
-    """Kırmızı levha adayları: kırmızı maskedeki her leke bir aday."""
-    boxes, _ = component_boxes(red_mask(hsv, cfg))
-    return boxes
+    """Kırmızı levha adayları: kırmızı maskedeki her leke bir aday. Alan = lekenin piksel sayısı."""
+    return component_boxes(red_mask(hsv, cfg))
 
 
 def blue_candidates(hsv, cfg):
-    """Yaya geçidi adayları: mavi parçalar (çok küçükler atılır) yakınlığa göre gruplanır."""
+    """Yaya geçidi adayları: mavi parçalar (çok küçükler atılır) yakınlığa göre gruplanır.
+    Alan = gruptaki parçaların piksel sayılarının toplamı."""
     g = cfg["color_masks"]["blue"]["grouping"]
     boxes, areas = component_boxes(blue_mask(hsv, cfg))
-    parts = [b for b, a in zip(boxes, areas) if (b[2] - b[0]) * (b[3] - b[1]) >= g["min_part_area"]]
-    return group_boxes(parts, g["alpha"])
+    keep = [i for i, b in enumerate(boxes) if (b[2] - b[0]) * (b[3] - b[1]) >= g["min_part_area"]]
+    return group_boxes([boxes[i] for i in keep], g["alpha"], [areas[i] for i in keep])
 
 
 # ---------------------------------------------------------------- 30 levhası
 
 def edge_candidates(gray, edge_cfg):
-    """Kenar yöntemi: Gauss bulanıklaştırma -> Canny -> kapama -> konturların kutuları."""
+    """Kenar yöntemi: Gauss bulanıklaştırma -> Canny -> kapama -> konturların kutuları.
+    Alan = konturun çevrelediği alan (cv2.contourArea)."""
     k = int(edge_cfg["blur_kernel"])
     g = cv2.GaussianBlur(gray, (k, k), 0) if k else gray
     e = cv2.Canny(g, edge_cfg["canny_low"], edge_cfg["canny_high"])
@@ -113,7 +120,8 @@ def edge_candidates(gray, edge_cfg):
         kernel = cv2.getStructuringElement(_SHAPES[edge_cfg["close_kernel_shape"]], (c, c))
         e = cv2.morphologyEx(e, cv2.MORPH_CLOSE, kernel)
     contours, _ = cv2.findContours(e, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    return [[x, y, x + w, y + h] for x, y, w, h in map(cv2.boundingRect, contours)]
+    boxes = [[x, y, x + w, y + h] for x, y, w, h in map(cv2.boundingRect, contours)]
+    return boxes, [float(cv2.contourArea(c)) for c in contours]
 
 
 @lru_cache(maxsize=8)
@@ -123,26 +131,31 @@ def _mser(delta, min_area, max_area):
 
 
 def mser_candidates(gray, mser_cfg):
-    """MSER: eşik değişse de şeklini koruyan (kararlı) bölgelerin kutuları."""
+    """MSER: eşik değişse de şeklini koruyan (kararlı) bölgelerin kutuları. Alan = bölgenin piksel sayısı."""
     m = _mser(int(mser_cfg["delta"]), int(mser_cfg["min_area"]), int(mser_cfg["max_area"]))
-    return [[int(x), int(y), int(x + w), int(y + h)] for x, y, w, h in m.detectRegions(gray)[1]]
+    regions, bboxes = m.detectRegions(gray)
+    boxes = [[int(x), int(y), int(x + w), int(y + h)] for x, y, w, h in bboxes]
+    return boxes, [len(r) for r in regions]
 
 
 def gray_candidates(hsv, gray_cfg):
-    """Gri maske: düşük doygunluklu ve parlak pikseller (levhanın beyaz-gri zemini)."""
+    """Gri maske: düşük doygunluklu ve parlak pikseller (levhanın beyaz-gri zemini). Alan = lekenin piksel sayısı."""
     mask = ((hsv[..., 1] <= gray_cfg["s_max"]) & (hsv[..., 2] >= gray_cfg["v_min"])).astype(np.uint8)
-    boxes, _ = component_boxes(mask)
-    return boxes
+    return component_boxes(mask)
 
 
 def hiz30_candidates(gray, hsv, cfg):
     """30 levhası adayları: ayardaki yöntemlerin (kenar, MSER, gri maske) birleşimi."""
     c = cfg["hiz_30_candidates"]
-    out = []
+    boxes, areas = [], []
+    parts = []
     if "edge" in c["methods"]:
-        out += edge_candidates(gray, c["edge"])
+        parts.append(edge_candidates(gray, c["edge"]))
     if "mser" in c["methods"]:
-        out += mser_candidates(gray, c["mser"])
+        parts.append(mser_candidates(gray, c["mser"]))
     if "gray_mask" in c["methods"]:
-        out += gray_candidates(hsv, c["gray_mask"])
-    return out
+        parts.append(gray_candidates(hsv, c["gray_mask"]))
+    for b, a in parts:
+        boxes += b
+        areas += a
+    return boxes, areas

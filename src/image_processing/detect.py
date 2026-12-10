@@ -20,8 +20,10 @@ GROUPS = ("red", "blue", "hiz_30")
 
 
 def generate_candidates(img_bgr, cfg=None):
-    """Filtresiz adaylar, renk grubuna göre ayrı: {"red": [...], "blue": [...], "hiz_30": [...]}.
-    Gruplar ayrı tutulur, çünkü filtre eşikleri her grup için ayrı seçilecek."""
+    """Filtresiz adaylar, renk grubuna göre ayrı:
+    {"red": {"boxes": [...], "areas": [...]}, "blue": {...}, "hiz_30": {...}}.
+    Gruplar ayrı tutulur, çünkü filtre eşikleri her grup için ayrı seçilecek.
+    areas[i] = i. adayın bölge alanı (piksel); doluluk = alan / kutu alanı."""
     cfg = cfg or load_config()
     p = prepare(img_bgr, cfg)
     groups = {
@@ -29,7 +31,8 @@ def generate_candidates(img_bgr, cfg=None):
         "blue": blue_candidates(p["hsv"], cfg),
         "hiz_30": hiz30_candidates(p["gray"], p["hsv"], cfg),
     }
-    return {name: shift_boxes(boxes, p["offset"]) for name, boxes in groups.items()}
+    return {name: {"boxes": shift_boxes(boxes, p["offset"]), "areas": list(areas)}
+            for name, (boxes, areas) in groups.items()}
 
 
 def filter_min_side(boxes, min_side):
@@ -42,7 +45,7 @@ def apply_filters(groups, cfg):
     f = cfg["filters"]
     out = []
     for name in GROUPS:
-        out += filter_min_side(groups[name], f["min_side"])
+        out += filter_min_side(groups[name]["boxes"], f["min_side"])
     return out
 
 
@@ -55,4 +58,4 @@ def detect(img_bgr, cfg=None):
 def detect_unfiltered(img_bgr, cfg=None):
     """Filtresiz bütün adaylar (sadece ölçüm için: filtrelerin kaç levha kaybettirdiğini görmek)."""
     groups = generate_candidates(img_bgr, cfg)
-    return [b for name in GROUPS for b in groups[name]]
+    return [b for name in GROUPS for b in groups[name]["boxes"]]
