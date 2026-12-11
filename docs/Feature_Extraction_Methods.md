@@ -314,6 +314,47 @@ Tespit edilen geometrik yapıların yarıçap, merkez ve doğrultu gibi bilgiler
 - Perspektif nedeniyle elips biçiminde görünen dairesel levhalarda performansı düşebilir.
 - Hesaplama maliyeti parametre uzayına bağlı olarak artabilir.
 
+### 3.4. Projedeki Uygulama (`src/feature_extraction/shape.py`)
+
+| Adım | Değer |
+|---|---|
+| Giriş | Kesit → `preprocess` ile 64 x 64 BGR (uint8) |
+| Levha maskesi | Kaan'ın renk eşikleri (`experiments/configs/image_processing.json` v1): kırmızı H 0–9 / 170–179, mavi H 100–135, S ≥ 40, V ≥ 80. Maske %2'den azsa (beyaz/gri 30 levhası) gri görüntüde **Otsu**; kenara daha az değen taraf levha sayılır |
+| Temizleme | 3 x 3 kapanış (morphological close) |
+| Dış hat | Alanı ≥ %2 olan **tüm** dış konturların **dışbükey örtüsü** (convex hull) |
+| **Vektör uzunluğu** | **7** (`SHAPE_LENGTH`), `float32` |
+
+| # | Özellik | Tanım |
+|---|---|---|
+| 1 | `aspect` | genişlik / yükseklik (sınırlayıcı kutu) |
+| 2 | `extent` | dış hat alanı / kutu alanı |
+| 3 | `solidity` | renkli (maske) alan / dış hat alanı: dış hattın ne kadarı boyalı |
+| 4 | `circularity` | 4πA / P² (en fazla 1) |
+| 5 | `corners` | `approxPolyDP` (ε = 0,04 · çevre) köşe sayısı, en fazla 10 |
+| 6 | `tri_dir` | ağırlık merkezinin dikey konumu, kutuya göre (0 üst, 1 alt) |
+| 7 | `found` | dış hat bulundu mu (1/0). Bulunamazsa 7 değerin hepsi 0 |
+
+```python
+from src.feature_extraction.shape import extract_shape
+vec = extract_shape(crop)      # (7,) float32
+```
+
+**Neden tek kontur yerine dışbükey örtü?** İlk denemede en büyük kontur alındı. Yaya levhasında beyaz üçgen mavi kareyi parçalara ayırdığı için en büyük parça sadece bir köşe çıktı (`aspect` ~0,63, 3 köşe). 30 levhasında Otsu konturu tırtıklıydı. Tüm büyük parçaları saran örtü ikisini de düzeltti: Yaya'da 828 kesitin 817'si 4 köşe, 30'da 1.248'in 1.173'ü 4 köşe. Bu yüzden `solidity`, "kontur / örtü" yerine "renkli alan / örtü" olarak tanımlandı.
+
+**Test:** 20–250 px, BGR / BGRA / gri, tamamen siyah / beyaz girişte uzunluk hep 7, NaN yok. Kesit başına ~0,1 ms. Sadece **train** levhalarında (≥ 20 px, 5.574 kesit) sınıf ortalamaları:
+
+| Sınıf | aspect | extent | solidity | circularity | corners | tri_dir |
+|---|---|---|---|---|---|---|
+| dur | 0,99 | 0,81 | 0,98 | 0,95 | 7,2 | 0,49 |
+| yol_ver | 1,03 | 0,62 | 0,76 | 0,74 | 3,5 | **0,37** |
+| kasis | 0,99 | 0,67 | 0,60 | 0,76 | 3,7 | **0,60** |
+| yaya_gecidi | 1,00 | 0,92 | 0,51 | 0,83 | 4,0 | 0,49 |
+| hiz_30 | 0,99 | 0,90 | 0,72 | 0,83 | 4,0 | 0,48 |
+
+- **`tri_dir` Yol Ver ile Kasis'i neredeyse kusursuz ayırır:** Yol Ver'in %99,6'sı 0,5'in altında, Kasis'in %99,9'u üstünde. Renkte birbirine en çok karışan iki sınıfın ayrımı bu özellikle yapılır.
+- **`corners` üçgenlerde güvenilir değil** (Kaan'ın gözlemiyle aynı): kesit kutusu sivri uçları kestiği için üçgenlerin ~%40'ı 4 köşe çıkar. Sekizgen (Dur) ile 4 köşeliler arasında ise iyi ayırır.
+- 30 levhasının %98'i Otsu ile bulunur; 13 kesitte (%1) dış hat bulunamadı (`found` = 0).
+
 ---
 
 ## 4. HOG (Histogram of Oriented Gradients)
@@ -842,7 +883,18 @@ from src.feature_extraction.features import extract_features, extract_features_b
 v = extract_features(kesit, ("hog", "hsv"))   # (1796,) float32
 ```
 
-Gruplar `names` sırasıyla art arda eklenir; uzunluk sadece `names`'e bağlıdır. Şu an hazır olanlar: `hog` (1764), `hsv` (32) → `hog + hsv` = 1796. `shape` (geometrik, 7) eklenince toplam 1803 olacak. Hız (2.000 kesit): hog ~0,73 ms, hsv ~0,03 ms, hog + hsv ~0,76 ms/kesit.
+Gruplar `names` sırasıyla art arda eklenir; uzunluk sadece `names`'e bağlıdır. Gruplar: `hog` (1764), `hsv` (32), `shape` (7) → `hog + hsv` = 1796, `hog + hsv + shape` = **1803**. Hız (1.000 kesit): hog ~0,74 ms, hsv ~0,03 ms, shape ~0,09 ms, üçü birlikte ~0,91 ms/kesit.
+
+**Deney (train+val gruplu CV, doğruluk):**
+
+| Özellik | RF, ClearNoon b0 (1.592) | SVM, tüm koşullar (9.551) | RF, tüm koşullar (9.551) |
+|---|---|---|---|
+| shape (7) | 0,947 | – | – |
+| hsv + shape (39) | 0,991 | – | – |
+| hog + hsv (1796) | 0,992 | 0,995 | 0,995 |
+| hog + hsv + shape (1803) | **0,995** | 0,995 | 0,995 |
+
+Sadece 39 sayılık renk + şekil, 1796 sayılık HOG + renk kadar iyi. Üçü birlikte ClearNoon'da en iyisi; tüm koşullarda HOG + renk zaten %99,5'te olduğu için şekil ek kazanç getirmiyor (zarar da vermiyor). Ayrıntılı ablasyon Ceren ile yapılacak.
 
 ### 13.2. Özellik Normalizasyonu
 

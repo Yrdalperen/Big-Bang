@@ -14,6 +14,7 @@ Komutlar:
   signs    Haritalardaki trafik levhalarını listeler (Faz 0)
   collect  Town15'te araç sürer, kamera görüntülerini kaydeder (Faz 1)
   coverage Hangi levhalar görüldü, eksikler için hangi noktalardan çekilmeli
+  crops    data/raw oturumlarından levha kesitlerini data/processed'e çıkarır (Faz 3)
   
 
 Yeni bir faz eklendikçe (veri toplama, eğitim, canlı tespit...) buraya
@@ -31,6 +32,7 @@ COMMANDS = {
     "routes":  ("src.simulation.find_routes",        "Levha sınıfı için başlangıç noktası arar (Faz 1)"),
     "coverage":("src.simulation.coverage",           "Levha kapsama ölçümü ve çekim planı (Faz 1)"),
     "tojpg":   ("src.simulation.to_jpg",             "PNG oturumlarını JPEG'e çevirir (tek seferlik)"),
+    "crops":   ("src.feature_extraction.extract_crops", "Levha kesitlerini çıkarır (Faz 3)"),
 }
 
 
