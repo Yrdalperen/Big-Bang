@@ -49,6 +49,15 @@ IoU ≥ 0,5 veriyorsa levha "bulunabilir" sayılır.
 | `hiz_30_candidates.edge` | Gri görüntü, Gauss bulanıklaştırma, Canny, kapama, kontur kutuları. |
 | `hiz_30_candidates.mser` | Gri görüntüde MSER bölgeleri (`delta`, en küçük ve en büyük alan, piksel). |
 | `hiz_30_candidates.gray_mask` | Düşük doygunluklu ve parlak pikseller (levhanın beyaz-gri zemini). |
+| `color_masks.blue.grouping` | Mavi parçaların gruplanması: `alpha` = birleşme payı (iki parça arasındaki boşluk, büyük olanın yüksekliğinin `alpha` katından küçükse birleşir), `min_part_area` = gruplamaya alınacak en küçük parçanın kutu alanı (piksel). Mavi tablolarındaki gerçekçi ölçüm bu değerlerle yapıldı. |
+| `preprocess.clahe` | V kanalında bölgesel kontrast eşitleme. **Kapalı; değerler ölçülmedi** (OpenCV'de yaygın başlangıç değerleri). Açılırsa bütün eşikler yeniden ölçülmeli. |
+| `preprocess.roi` | İlgi bölgesi: karenin sadece bu oranlar (0–1) arasındaki kısmı işlenir. **Kapalı; değerler henüz ölçülmedi** (0–1 = bütün kare). |
+| `filters.min_side` | Kısa kenarı bu değerden (piksel) küçük adaylar atılır. Değerlendirme kuralıyla aynı tutuldu (bkz. "Aday filtreleri" bölümü). |
+| `filters.border_tol` | Kare kenarına bu kadar piksel yakın kutular "kenara değen" sayılır ve en-boy filtresinden muaftır. |
+| `filters.max_long` | Renk grubu başına: uzun kenarı bu değerden (piksel) büyük adaylar atılır. |
+| `filters.aspect` | Renk grubu başına: en-boy (genişlik / yükseklik) aralığı; dışındaki adaylar atılır (kenara değenler hariç). |
+| `filters.min_extent` | Renk grubu başına: doluluğu (bölge alanı / kutu alanı, ekipteki adıyla extent) bu değerden düşük adaylar atılır. `null` = uygulanmaz. |
+| `filters.dedupe_iou` | Tekrarları birleştirme: aynı grupta kendinden önce gelen bir kutuyla IoU bu değere eşit ya da büyükse kutu atılır. |
 
 ## 3. Kırmızı maske (Dur, Yol Ver, Kasis)
 
@@ -180,7 +189,138 @@ Kaynak: `python experiments/scripts/measure_image_processing.py hiz30_union`
 **Denenip seçilmeyen:** Siyah rakamları bulup plaka kutusunu onlardan tahmin etmek. Yakın,
 büyük levhalarda çalışıyor, uzak levhalarda rakamlar birkaç piksel olduğu için çalışmıyor.
 
-## 7. Hava koşullarında karşılaştırma
+## 7. Aday filtreleri
+
+Filtreler, aday üretme aşamasından çıkan kutuları sonraki aşamaya (öznitelik ve sınıflandırma)
+gitmeden önce azaltır. **Kabul kuralı: sıfır kayıp.** Bir filtre, ayar levhalarında (train + val)
+6 setin hiçbirinde tek bir levha görünümünü bile kaybettirmemeli. Ana ölçüt kare bazında kaçırmamak.
+İkinci seçenek (sadece hız sorunu çıkarsa): her sette en fazla %0,1 kayıp.
+
+### min_side = 20
+
+Kısa kenarı 20 pikselden küçük adaylar atılır.
+
+- **Neden 20:** Değer, ekibin değerlendirme kuralıyla **aynı tutuldu**: `src/evaluation/eval_detection.py`
+  ve `src/integration/pipeline.py` varsayılanı `--min-side 20` (kabaca 25–30 metre). Kısa kenarı 20 pikselden
+  küçük levhalar değerlendirmede yok sayılır. **Değerlendirmedeki değer değişirse bu değer de gözden geçirilmeli.**
+- **Bilinen kayıp (bilerek kabul edildi, 9 Aralık):** Bu filtre sıfır kayıp kuralına **uymuyor**. Kısa kenarı
+  20–24 piksel olan küçük levhaların bir kısmını, kısa kenarı 12–19 piksel olan adaylar IoU ≥ 0,5 ile yakalıyor;
+  filtre bu adayları atınca levha kaçıyor. Ekip kararıyla (öncelik uçtan uca çalışan hat) şimdilik 20'de kalındı;
+  raporda bilinen sınırlama olarak yazılacak.
+
+Kare bazında bulunan görünüm (her sette 1.165 görünüm; train + val, bütün kareler, IoU ≥ 0,5):
+
+| Set | Filtresiz | min_side 20 | Kayıp |
+|---|---|---|---|
+| ClearNoon b0 | 1.133 | 1.119 | 14 |
+| ClearNoon b0.45 | 1.133 | 1.118 | 15 |
+| ClearSunset b0 | 1.143 | 1.128 | 15 |
+| CloudyNoon b0 | 1.139 | 1.129 | 10 |
+| HardRainNoon b0 | 1.125 | 1.108 | 17 |
+| WetNoon b0 | 1.135 | 1.123 | 12 |
+| **Toplam** | | | **83 (~%1,2)** |
+
+Levha bazında (oturumda en az bir kez bulundu, 228 oturum-levha çifti): kayıp yalnız 2 (ClearSunset ve
+CloudyNoon'da birer). Kayıpların çoğu 30 levhası adaylarında ve kırmızı üçgenlerde (Yol Ver, Kasis).
+
+Üreten komutlar (repo kökünden; `<W>` ve `<B>` her set için):
+
+```
+python -m src.evaluation.eval_detection --detector src.image_processing.detect:detect --part trainval --weather <W> --blur <B>
+python -m src.evaluation.eval_detection --detector src.image_processing.detect:detect_unfiltered --part trainval --weather <W> --blur <B>
+```
+
+**Diğer eşikler (karar için ölçüldü, 6 set):**
+
+| min_side | Toplam kayıp | En kötü set | Karede ort. aday* |
+|---|---|---|---|
+| 10 | 0 | 0 | ~1.244 |
+| 12 | 0 | 0 | ~1.007 |
+| 14 | 3 | 1 | ~817 |
+| 16 | 9 | 3 | ~676 |
+| 20 | 83 | 17 | ~488 |
+| filtresiz | 0 | 0 | ~3.441 |
+
+\* Aday sayıları her setin her 25. karesinden (örneklem); Temel sette değerlendirme betiğinin sayısıyla tutarlı (664 / 659).
+
+- **10 neden özel:** Sayılan en küçük levha 20 × 20 piksel. Kısa kenarı `s` olan bir adayın böyle bir levhayla
+  IoU'su en fazla `s / 20` olabilir; `s < 10` ise IoU 0,5'e ulaşamaz. Yani 10, veriden bağımsız olarak kayıpsızdır.
+- **Sonraki adım (planlandı):** 10 denenecek; sınıflandırıcının 10–19 piksellik kesitlerde ne yaptığı ve sürenin
+  ne kadar arttığı ölçülecek. 2. seçenek (hız sorunu çıkarsa): 14 (her sette en fazla 1 kayıp).
+- 20'den yüksek değerler kare bazında sonucu sadece düşürebilir (aday silmek yeni eşleşme eklemez).
+
+### Boyut, en-boy, doluluk ve tekrar filtreleri (10 Aralık)
+
+Gözle kontrolde (filtresiz adaylar çizildi) dört tür yanlış aday görüldü; her filtre birini hedefler:
+dev kutular (gökyüzü, yarım kare) → boyut; ince uzun kutular (tel, direk, yol çizgisi) → en-boy;
+dağınık lekeler (yaprak) → doluluk; aynı nesnede iç içe kutular (kenar, MSER ve gri maske aynı yeri
+ayrı ayrı bulur) → tekrarları birleştirme.
+
+**Nasıl ölçüldü:** `experiments/scripts/measure_filters.py`. Adaylar 6 setin bütün karelerinde bir kez
+kaydedildi (min_side 20 sonrası). Kayıtla yapılan puanlama, değerlendirme betiğinin sayılarını
+birebir tutturdu (1.119, 1.118, 1.128, 1.129, 1.108, 1.123 / 1.165). Filtreler `src/image_processing/detect.py`
+içindedir; ölçüm betiği aynı fonksiyonları çağırır (gerçek karelerde `detect()` ile kayıt üzerindeki
+hesap 84/84 karede birebir aynı; her setten 12 aralıklı + en kalabalık 2 kare; kaynak:
+`measure_filters.py verify`).
+
+**Eşik kuralı (ölçümden önce konuldu):**
+- **Sıfır kayıp:** her eşik, ayar levhalarındaki (train + val) her bulunan görünümün **en yüksek IoU'lu
+  adayını** korur. Tek aday seçilir, çünkü filtreler birlikte uygulanır: her filtre ayrı bir adayı
+  korursa hepsi birlikte levhayı kaybettirebilir. Kayıp her zaman değerlendirmenin birebir eşleştirmesiyle sayılır.
+- **Pay %20, bütün gruplarda ve ölçülerde:** eşik, verideki en uç değerin %20 dışına konur ve dışa doğru
+  yuvarlanır (alt sınır aşağı, üst sınır yukarı).
+- **Önce train ile seç, val'de kontrol et:** %10 pay train'den seçildiğinde 30 grubunda 3 val görünümü
+  eşik dışında kaldı (val'de 234 piksellik yakın bir Yol Ver; train'de en büyük 207). Pay bütün gruplar
+  için %20'ye çıkarıldı; train'den seçilen %20 paylı eşikler val'de 6 setin hiçbirinde kayıp vermedi.
+  Bu karar val görüldükten sonra verildiği için val kısmen ayar verisine dönüşmüştür; el değmemiş
+  kontrol test parçasında, en sonda bir kez yapılacaktır.
+- **Son eşikler train + val'den**, betik tarafından hesaplanıp JSON'a yazılır (`--write-config`); elle yazılmaz.
+
+**Gruplara özel kararlar:**
+- **En-boy, kenara değen adaylara uygulanmaz:** kare kenarında kesilen levha ince bir dilim gibi görünür
+  (ör. etiket 22 × 180 piksel). `border_tol` 2 piksel de denendi: daha çok levha olmayan adayı muaf
+  tuttuğu için toplamda kötü çıktı (Temel sette 555 yerine 565 aday); 0 kullanılıyor.
+- **30 grubunda doluluk yok:** kenar yönteminin açık konturları levhayı yakalasa bile alanı ~0 verir
+  (sağanakta 30 levhası, doluluk 0,003). Yöntem bilgisi kayda eklenirse doluluk sadece MSER ve gri
+  maskeye uygulanabilir.
+- **Kırmızıda doluluk düşük kalır:** Yol Ver ve Kasis içi beyaz, kenarı kırmızı üçgenler; kırmızı maskede
+  çerçeve gibi görünür (doluluk 0,22'ye kadar).
+
+**Son eşikler (JSON'daki değerler):**
+
+| Grup | Uzun kenar | En-boy | Doluluk |
+|---|---|---|---|
+| Kırmızı | ≤ 239 | 0,50 – 2,16 | ≥ 0,17 |
+| Mavi | ≤ 113 | 0,53 – 1,79 | ≥ 0,10 |
+| 30 grubu | ≤ 281 | 0,09 – 2,20 | — |
+
+Tekrar eşiği: **0,97** (aynı grup içinde).
+
+**Her adımın katkısı** (train + val, 6 set; karede ortalama aday, test levhası olmayan karelerde):
+
+| Adım | Temel | Bulanık | Gün batımı | Bulutlu | Sağanak | Islak | Kayıp |
+|---|---|---|---|---|---|---|---|
+| Filtresiz (min_side 20) | 668 | 603 | 481 | 361 | 196 | 638 | — |
+| + boyut | 637 | 571 | 459 | 338 | 180 | 607 | 0 |
+| + en-boy | 561 | 495 | 417 | 290 | 152 | 534 | 0 |
+| + doluluk | 561 | 494 | 417 | 290 | 152 | 534 | 0 |
+| **+ tekrar 0,97** | **376** | **343** | **280** | **218** | **116** | **360** | **0** |
+| + tekrar 0,95 (2. seçenek) | 326 | 295 | 244 | 197 | 104 | 313 | 2 |
+
+Karede ortalama aday ~491'den ~282'ye iner (~%43). Kare bazında bulunan sayılar filtresizle aynıdır.
+
+**2. seçenek (sadece hız sorunu çıkarsa):** tekrar 0,95 → ~246 aday, 6.990 görünümden 2'si kaybolur
+(sağanak ve ıslakta birer; nedenleri kullanılmadan önce incelenecek).
+
+**Bilinen durum:**
+- Kalan adayların çoğu 30 grubunda (bitki lekeleri, yol yüzeyi). Bunları ayırabilecek seçenekler
+  (kutu içi beyazlık oranı, ROI) hız sorunu çıkarsa denenecek.
+- Tekrar filtresi kutuları ikişer karşılaştırır; en kalabalık karelerde (filtre öncesi ~2.200 aday)
+  filtrelerin süresi ~20–31 ms (Linux sanal makine), sıradan karelerde birkaç ms.
+- Filtreler adayları değiştirdiği için "levha değil" örnekleri (`src/integration/make_negatives.py`)
+  yeniden üretilmelidir.
+
+## 8. Hava koşullarında karşılaştırma
 
 Tartışmalı seçenekler 6 sette ölçüldü. Her sette **aynı ayar levhaları** (train + val) kullanıldı;
 test levhalarına bakılmadı. Sayılar **kaçan görünme** (küçük olan iyi).
@@ -219,7 +359,7 @@ Kaynak: `python experiments/scripts/measure_image_processing.py compare_colors -
 `... hiz30_union --set <set>`; setler: `ClearNoon_b0`, `ClearNoon_b0.45`, `CloudyNoon_b0`,
 `WetNoon_b0`, `HardRainNoon_b0`, `ClearSunset_b0`.
 
-## 8. Bilinen sınırlamalar
+## 9. Bilinen sınırlamalar
 
 - **Eşikler ayar levhalarıyla, bütün hava setlerinde seçildi.** Koşullara göre gerçek başarı
   en sonda test levhalarında ölçülecek.
@@ -230,9 +370,11 @@ Kaynak: `python experiments/scripts/measure_image_processing.py compare_colors -
 - **IoU 0,5** çalışma değeri. Proje eşiği farklıysa sonuçlar değişir.
 - **Şekil kuralları henüz yok.** Basit köşe sayımı (`approxPolyDP`) Dur levhasında çalışıyor ama
   üçgenlerde (Yol Ver, Kasis) güvenilir değil. (Kaynak: `python experiments/scripts/measure_image_processing.py corners`)
-- **Hız henüz ölçülmedi.** Özellikle MSER delta 3 ve aday sayısı canlı sistemde ölçülecek.
+- **Hız henüz kayıt altına alınmadı.** Filtre sonrası kare başına süre (ortalama ve p95) 6 sette ölçülecek;
+  MSER delta 3 ve tekrar filtresinin en kalabalık karelerdeki süresi buna dahil. Karede aday sayısı ölçüldü
+  (bkz. "Aday filtreleri").
 
-## 9. Sonuçları tekrar üretmek
+## 10. Sonuçları tekrar üretmek
 
 Gerekli: `data/raw` altında Temel set (ClearNoon b0) oturumları, `opencv-python`, `numpy`.
 Komutlar repo kökünden çalıştırılır.
@@ -243,6 +385,21 @@ python experiments/scripts/measure_image_processing.py <bölüm>
 
 Bölümler: `compare_colors`, `red_sv`, `red_h`, `blue`, `morphology`, `corners`, `hiz30_gray`,
 `hiz30_edge`, `hiz30_mser --step 2`, `hiz30_union`. Başka bir set için `--set <set>` eklenir. Ayrıntılar betiğin başındaki açıklamada.
+
+Aday filtreleri (gerekli: bütün 6 set):
+
+```
+python -u experiments/scripts/measure_filters.py cache --weather <W> --blur <B>   (her set için)
+python experiments/scripts/measure_filters.py labels
+python experiments/scripts/measure_filters.py score
+python experiments/scripts/measure_filters.py stats
+python experiments/scripts/measure_filters.py filters --stage check
+python experiments/scripts/measure_filters.py filters --stage final --dedupe-iou 0.97 0.95 --write-config
+python experiments/scripts/measure_filters.py verify
+```
+
+`verify`, JSON'daki filtreler ya da `src/image_processing/detect.py` her değiştiğinde yeniden çalıştırılır:
+"AYNI" değilse tablolar artık canlı kodu anlatmıyordur.
 
 Ayrım `experiments/configs/split_v1.json` dosyasından okunur; dosyayı üreten kod
 `src/machine_learning/dataset_index.py`.
