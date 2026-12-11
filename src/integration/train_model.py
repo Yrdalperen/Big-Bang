@@ -27,6 +27,7 @@ from src.machine_learning.base_classifier import SINIF_ADLARI
 from src.machine_learning.dataset_index import (RAW_DIR, SPLIT_FILE, build_index,
                                                 load_split, select)
 from src.machine_learning.train_experiment import build_xy, make_model
+from src.feature_extraction.features import FEATURE_NAMES
 
 MODELS_DIR = Path("experiments/models")
 
@@ -54,9 +55,8 @@ def load_negatives(paths, parts, weather, blur):
 def main(argv=None):
     p = argparse.ArgumentParser(description="Hat için model eğit ve kaydet")
     p.add_argument("--algo", choices=["svm", "rf", "knn"], default="svm")
-    p.add_argument("--features", nargs="+", choices=["hog", "hsv"], default=["hog", "hsv"])
-    p.add_argument("--parts", nargs="+", default=["train"], choices=["train", "val"],
-                   help="Hangi ayrım parçalarıyla eğitilsin (test ASLA)")
+    p.add_argument("--features", nargs="+", choices=list(FEATURE_NAMES), default=["hog", "hsv"])
+    p.add_argument("--parts", nargs="+", default=["train"], choices=["train", "val"],help="Hangi ayrım parçalarıyla eğitilsin (test ASLA)")
     p.add_argument("--weather", nargs="+", default=None)
     p.add_argument("--blur", type=float, default=None)
     p.add_argument("--min-side", type=int, default=20)
