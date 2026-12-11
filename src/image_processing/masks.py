@@ -141,11 +141,68 @@ def _mser(delta, min_area, max_area):
 
 
 def mser_candidates(gray, mser_cfg):
-    """MSER: eşik değişse de şeklini koruyan (kararlı) bölgelerin kutuları. Alan = bölgenin piksel sayısı."""
-    m = _mser(int(mser_cfg["delta"]), int(mser_cfg["min_area"]), int(mser_cfg["max_area"]))
-    regions, bboxes = m.detectRegions(gray)
-    boxes = [[int(x), int(y), int(x + w), int(y + h)] for x, y, w, h in bboxes]
-    return boxes, [len(r) for r in regions]
+    """MSER: eşik değişse de şeklini koruyan (kararlı) bölgelerin kutuları. Alan = bölgenin piksel sayısı.
+    scale (yoksa 1): MSER küçültülmüş gri görüntüde çalışır; min_area / max_area tam boyut pikseliyle verilir
+    ve ölçeğe çevrilir; kutular ve alanlar tam boyuta geri taşınır. scale = 1 iken eski hesapla birebir aynıdır."""
+    scale = float(mser_cfg.get("scale", 1))
+    if scale == 1:
+        m = _mser(int(mser_cfg["delta"]), int(mser_cfg["min_area"]), int(mser_cfg["max_area"]))
+        regions, bboxes = m.detectRegions(gray)
+        boxes = [[int(x), int(y), int(x + w), int(y + h)] for x, y, w, h in bboxes]
+        return boxes, [len(r) for r in regions]
+    return _mser_scaled(gray, mser_cfg, scale)
+
+
+def _mser_scaled(gray, mser_cfg, scale):
+    """MSER küçültülmüş gri görüntüde; kutular ve alanlar tam boyuta geri taşınır."""
+    small = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    m = _mser(int(mser_cfg["delta"]), max(1, int(round(mser_cfg["min_area"] * scale * scale))),
+              max(2, int(round(mser_cfg["max_area"] * scale * scale))))
+    regions, bboxes = m.detectRegions(small)
+    h, w = gray.shape[:2]
+    boxes = [[int(round(x / scale)), int(round(y / scale)),
+              min(w, int(round((x + bw) / scale))), min(h, int(round((y + bh) / scale)))] for x, y, bw, bh in bboxes]
+    return boxes, [len(r) / (scale * scale) for r in regions]
+
+
+def _band_rows(band, offset_y, h):
+    """Bant (tam karenin y'si) kırpılmış görüntüde: (merkez alt, merkez üst, şerit başı, şerit sonu)."""
+    y0, y1 = band["y_min"] - offset_y, band["y_max"] - offset_y
+    return y0, y1, max(0, int(y0 - band["margin"])), min(h, int(y1 + band["margin"]))
+
+
+def _small_in_band(boxes, y0, y1, max_long):
+    b = np.asarray(boxes, np.float64).reshape(-1, 4)
+    yc = (b[:, 1] + b[:, 3]) / 2
+    long_side = np.maximum(b[:, 2] - b[:, 0], b[:, 3] - b[:, 1])
+    return (yc >= y0) & (yc <= y1) & (long_side <= max_long)
+
+
+def mser_hybrid_jobs(gray, mser_cfg, offset_y):
+    """Karma MSER (iki iş): (1) bütün görüntüde mser_cfg["scale"] boyutunda, (2) ufuk bandında tam boyutta.
+    Bölüşüm (çift aday olmasın): merkezi bantta VE uzun kenarı <= max_long olan kutular tam boyuttan, diğerleri
+    küçük boyuttan. Bant tam karenin y'siyle verilir; offset_y = ROI'nin üst kenarı."""
+    band = mser_cfg["full_band"]
+    h = gray.shape[0]
+    y0, y1, r0, r1 = _band_rows(band, offset_y, h)
+
+    def scaled_outside():
+        boxes, areas = _mser_scaled(gray, mser_cfg, float(mser_cfg["scale"]))
+        if not boxes:
+            return boxes, areas
+        keep = ~_small_in_band(boxes, y0, y1, band["max_long"])
+        return [b for b, k in zip(boxes, keep) if k], [a for a, k in zip(areas, keep) if k]
+
+    def full_in_band():
+        if r1 <= r0:
+            return [], []
+        boxes, areas = mser_candidates(gray[r0:r1], dict(mser_cfg, scale=1))
+        boxes = [[b[0], b[1] + r0, b[2], b[3] + r0] for b in boxes]
+        if not boxes:
+            return boxes, areas
+        keep = _small_in_band(boxes, y0, y1, band["max_long"])
+        return [b for b, k in zip(boxes, keep) if k], [a for a, k in zip(areas, keep) if k]
+    return [scaled_outside, full_in_band]
 
 
 def gray_candidates(hsv, gray_cfg):
@@ -154,15 +211,20 @@ def gray_candidates(hsv, gray_cfg):
     return component_boxes(mask)
 
 
-def hiz30_jobs(gray, hsv, cfg):
+def hiz30_jobs(gray, hsv, cfg, offset_y=0):
     """30 levhası adaylarını üreten işler, birleştirme sırasıyla (kenar, MSER, gri maske; ayarda açık olanlar).
-    Her iş argümansız çağrılır ve (kutular, alanlar) döndürür. detect() bunları aynı anda da çalıştırabilir."""
+    Her iş argümansız çağrılır ve (kutular, alanlar) döndürür. detect() bunları aynı anda da çalıştırabilir.
+    Karma MSER açıksa (mser.scale != 1 ve mser.full_band.enabled) MSER iki iş olur. offset_y: ROI'nin üst kenarı."""
     c = cfg["hiz_30_candidates"]
     jobs = []
     if "edge" in c["methods"]:
         jobs.append(lambda: edge_candidates(gray, c["edge"]))
     if "mser" in c["methods"]:
-        jobs.append(lambda: mser_candidates(gray, c["mser"]))
+        m = c["mser"]
+        if float(m.get("scale", 1)) != 1 and m.get("full_band", {}).get("enabled", False):
+            jobs += mser_hybrid_jobs(gray, m, offset_y)
+        else:
+            jobs.append(lambda: mser_candidates(gray, m))
     if "gray_mask" in c["methods"]:
         jobs.append(lambda: gray_candidates(hsv, c["gray_mask"]))
     return jobs

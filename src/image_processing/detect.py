@@ -60,7 +60,7 @@ def candidate_jobs(p, cfg):
     """Aday üreten işler, birleştirme sırasıyla: [(grup, iş), ...]. Her iş (kutular, alanlar) döndürür."""
     jobs = [("red", lambda: red_candidates(p["hsv"], cfg)),
             ("blue", lambda: blue_candidates(p["hsv"], cfg))]
-    return jobs + [("hiz_30", job) for job in hiz30_jobs(p["gray"], p["hsv"], cfg)]
+    return jobs + [("hiz_30", job) for job in hiz30_jobs(p["gray"], p["hsv"], cfg, p["offset"][1])]
 
 
 def generate_candidates(img_bgr, cfg=None):
@@ -70,6 +70,8 @@ def generate_candidates(img_bgr, cfg=None):
     areas[i] = i. adayın bölge alanı (piksel); doluluk = alan / kutu alanı.
     parallel: true ise işler aynı anda çalışır; sonuç seri çalışmayla birebir aynıdır."""
     cfg = cfg or load_config()
+    check_frame_size(hybrid_band(cfg), img_bgr.shape[1], img_bgr.shape[0],
+                     "Karma MSER'in bandı", "hiz_30_candidates.mser.full_band")
     p = prepare(img_bgr, cfg)
     jobs = candidate_jobs(p, cfg)
     if cfg.get("parallel", False) and len(jobs) > 1:
@@ -128,13 +130,20 @@ class FrameSizeError(ValueError):
     """Konum filtresi açıkken, eşiklerin ölçüldüğü boyuttan farklı bir kare geldi."""
 
 
-def check_frame_size(p, img_w, img_h):
-    """Konum filtresi açıksa kare boyutu, eşiklerin ölçüldüğü boyutla (filters.position.frame_size) aynı olmalı."""
+def check_frame_size(p, img_w, img_h, what="Konum filtresinin eşikleri", key="filters.position"):
+    """Piksel cinsinden ölçülmüş bir ayar açıksa (p["enabled"]) kare boyutu, ölçüldüğü boyutla (p["frame_size"])
+    aynı olmalı: başka kamerada sessizce levha kaybettirmesin."""
     if p and p["enabled"] and [img_w, img_h] != list(p["frame_size"]):
         fw, fh = p["frame_size"]
-        raise FrameSizeError(f"Konum filtresinin eşikleri {fw}x{fh} kare için ölçüldü, gelen kare {img_w}x{img_h}. "
-                             "Eşikleri bu kamerada yeniden ölçün (measure_filters.py position) "
-                             "ya da filters.position.enabled = false yapın.")
+        raise FrameSizeError(f"{what} {fw}x{fh} kare için ölçüldü, gelen kare {img_w}x{img_h}. "
+                             f"Bu kamerada yeniden ölçün ya da {key}.enabled = false yapın.")
+
+
+def hybrid_band(cfg):
+    """Karma MSER'in bandı (açık değilse None): mser.scale != 1 ve mser.full_band.enabled."""
+    m = cfg["hiz_30_candidates"]["mser"]
+    band = m.get("full_band")
+    return band if band and band.get("enabled", False) and float(m.get("scale", 1)) != 1 else None
 
 
 def position_mask(boxes, p):

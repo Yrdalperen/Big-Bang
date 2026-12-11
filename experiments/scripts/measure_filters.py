@@ -38,6 +38,9 @@ Kullanım (repo kökünden):
   python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --rois A:0,1,0.216667,1 B:0,1,0.131944,1
   python experiments/scripts/measure_filters.py parts --set ClearNoon_b0 --step 10
   python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --parallel-ab
+  python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --msers d5:5,60,50000,1 a100:3,100,50000,1 a200:3,200,50000,1 yarim:3,60,50000,0.5
+  python experiments/scripts/measure_filters.py variant-loss --set ClearNoon_b0 --name d5 --mser 5,60,50000,1
+  python experiments/scripts/measure_filters.py variant-summary
 
 Gökyüzü kırpma (ROI, 11 Aralık): kesim çizgileri SADECE etiketlerden: üst = min(en üst / 1,2, en üst - 40 px),
 alt = max(en alt * 1,2, en alt + 40 px), yanlar aynı mantık; kareyle sınırlı. ROI aday üretimini değiştirebildiği
@@ -580,7 +583,7 @@ def run_current(set_keys):
     step_table(set_keys, [("bugünkü JSON", f0)], ["train", "val"])
 
 
-def speed(set_key, step, rois, parallel_ab=False):
+def speed(set_key, step, rois, parallel_ab=False, msers=()):
     """Seçeneklerin detect() süresi: AYNI karelerde, AYNI programda (ortam hepsini eşit etkilesin).
     rois: ROI seçenekleri ("yok" = ROI kapalı). parallel_ab: aday üretimi seri / paralel (geri kalan JSON).
     İçinde test levhası olan kareler kullanılmaz (etiket sadece bunu ayırmak için okunur). Her karede
@@ -588,6 +591,14 @@ def speed(set_key, step, rois, parallel_ab=False):
     base = load_config()
     if parallel_ab:
         variants = [("seri", dict(base, parallel=False)), ("paralel", dict(base, parallel=True))]
+        rois = []
+    elif msers:
+        variants = [("şu an", base)]
+        for spec in msers:                                       # AD:delta,min_area,max_area,scale
+            name, vals = spec.split(":")
+            c = copy.deepcopy(base)
+            c["hiz_30_candidates"]["mser"] = mser_variant(base, vals)
+            variants.append((name, c))
         rois = []
     else:
         no_roi = copy.deepcopy(base)
@@ -700,6 +711,85 @@ def part_times(set_key, step):
     pool.shutdown()
 
 
+VARIANT_DIR = Path("experiments/results/detection/variant_loss")
+
+
+def mser_variant(cfg, spec):
+    """'delta,min_area,max_area,scale[,band]' -> MSER ayarı. 5. değer 1 ise karma MSER (JSON'daki full_band açık)."""
+    v = spec.split(",")
+    m = copy.deepcopy(cfg["hiz_30_candidates"]["mser"])
+    m.update(zip(("delta", "min_area", "max_area", "scale"), map(float, v[:4])))
+    m.setdefault("full_band", {"enabled": False})
+    m["full_band"] = dict(m["full_band"], enabled=len(v) > 4 and v[4] == "1")
+    return m
+
+
+def variant_loss(set_key, name, mser, max_frames=None):
+    """Bir ayar seçeneğinin levha kaybı: içinde sayılan train ya da val levhası olan karelerde gerçek detect()
+    (seçenekle) bugünkü kayıtla (bugünkü JSON; verify ile detect()'e eşit olduğu kanıtlı) görünüm görünüm
+    karşılaştırılır. Train ve val AYRI raporlanır; test levhaları sayılmaz. Sonuç VARIANT_DIR/<ad>_<set>.json."""
+    cfg = copy.deepcopy(load_config())
+    if mser:
+        cfg["hiz_30_candidates"]["mser"] = mser_variant(cfg, mser)
+    f0 = load_config()["filters"]
+    d = np.load(CACHE_DIR / f"{set_key}.npz")
+    start, cand, area, by_frame, names = load_set(set_key)
+    keep = mask_fn(set_key, f0, f0["dedupe_iou"])(start, cand, area)
+    frames = [i for i, g in enumerate(by_frame) if counted(g, [0, 1]).any()][:max_frames]
+    res = {p: {"sayılan": 0, "önce": 0, "sonra": 0, "kaybolan": 0, "kazanılan": 0} for p in PART_NO}
+    lost, gained, kept_iou = [], [], []          # kept_iou: iki tarafta da bulunan görünümlerde [IoU önce, IoU sonra]
+    n_cand = [0, 0]
+    t0 = time.time()
+    for n, i in enumerate(frames, 1):
+        g = by_frame[i]
+        sess, stem = str(d["frames"][i]).split("/")
+        boxes = detect(read_image(RAW_DIR / sess / "rgb" / f"{stem}.jpg", cv2.IMREAD_COLOR), cfg)
+        s_, e_ = start[i], start[i + 1]
+        base_boxes = cand[s_:e_][keep[s_:e_], 1:].tolist()
+        for part, pn in PART_NO.items():
+            idx = np.where(counted(g, [pn]))[0]
+            if not len(idx):
+                continue
+            gt = g[idx, 3:7].tolist()
+            ma = {gi: v for gi, _, v in match_boxes(gt, base_boxes, RULE["match_iou"])[3]}
+            mb = {gi: v for gi, _, v in match_boxes(gt, boxes, RULE["match_iou"])[3]}
+            a, b = set(ma), set(mb)
+            kept_iou += [[float(ma[j]), float(mb[j])] for j in a & b]
+            r = res[part]
+            r["sayılan"] += len(gt); r["önce"] += len(a); r["sonra"] += len(b)
+            r["kaybolan"] += len(a - b); r["kazanılan"] += len(b - a)
+            lost += [{"parça": part, "kare": f"{sess}/{stem}", "sınıf": names[int(g[idx[j], 2])],
+                      "kutu": [round(float(v), 1) for v in gt[j]]} for j in sorted(a - b)]
+            gained += [{"parça": part, "kare": f"{sess}/{stem}", "sınıf": names[int(g[idx[j], 2])],
+                        "kutu": [round(float(v), 1) for v in gt[j]]} for j in sorted(b - a)]
+        n_cand[0] += len(base_boxes)
+        n_cand[1] += len(boxes)
+        if n % 200 == 0:
+            print(f"  {set_key} {name}: {n}/{len(frames)} kare  {time.time() - t0:.0f} sn", flush=True)
+    VARIANT_DIR.mkdir(parents=True, exist_ok=True)
+    out = {"ad": name, "set": set_key, "mser": cfg["hiz_30_candidates"]["mser"], "kare": len(frames),
+           "sonuç": res, "kaybolanlar": lost, "kazanılanlar": gained,
+           "iki_tarafta_bulunan_iou": kept_iou, "aday_toplam_önce_sonra": n_cand}
+    (VARIANT_DIR / f"{name}_{set_key}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"{set_key} {name}: " + " | ".join(f"{p} kaybolan {r['kaybolan']} kazanılan {r['kazanılan']} ({r['önce']}/{r['sayılan']})"
+                                             for p, r in res.items()), flush=True)
+
+
+def variant_summary():
+    """variant-loss sonuçlarının tablosu: seçenek başına train ve val kaybı (6 set)."""
+    rows = {}
+    for f in sorted(VARIANT_DIR.glob("*.json")):
+        r = json.loads(f.read_text(encoding="utf-8"))
+        rows.setdefault(r["ad"], {})[r["set"]] = r
+    print(f"\n{'seçenek':10s} {'set':>4s} {'train kaybolan':>15s} {'train kazanılan':>16s} {'val kaybolan':>13s} {'val kazanılan':>14s}")
+    for name, by in rows.items():
+        t = {p: [sum(by[k]["sonuç"][p][x] for k in by) for x in ("kaybolan", "kazanılan")] for p in PART_NO}
+        print(f"{name:10s} {len(by):4d} {t['train'][0]:15d} {t['train'][1]:16d} {t['val'][0]:13d} {t['val'][1]:14d}")
+        for k in sorted(by):
+            r = by[k]["sonuç"]
+            print(f"   {k:18s} train -{r['train']['kaybolan']} +{r['train']['kazanılan']}   val -{r['val']['kaybolan']} +{r['val']['kazanılan']}")
+
+
 # ---------------------------------------------------------------- doğrulama
 def verify(set_keys, n_spread, n_crowded):
     """Kayıt üzerindeki hesap (bütün tabloların kaynağı) = gerçek karede detect() mı?
@@ -798,9 +888,16 @@ def main(argv=None):
     sp.add_argument("--step", type=int, default=10)
     sp.add_argument("--rois", nargs="+", default=[], help="AD:x_min,x_max,y_min,y_max (ör. A:0,1,0.216667,1)")
     sp.add_argument("--parallel-ab", action="store_true", help="aday üretimi seri / paralel karşılaştırması")
+    sp.add_argument("--msers", nargs="+", default=[], help="MSER seçenekleri AD:delta,min_area,max_area,scale")
     pa = sub.add_parser("parts", help="detect() parçalarının süresi + iş parçacıklarıyla aday üretimi denemesi")
     pa.add_argument("--set", default="ClearNoon_b0")
     pa.add_argument("--step", type=int, default=10)
+    vl = sub.add_parser("variant-loss", help="bir ayar seçeneğinin levha kaybı (train ve val ayrı)")
+    vl.add_argument("--set", required=True)
+    vl.add_argument("--name", required=True)
+    vl.add_argument("--mser", default=None, help="delta,min_area,max_area,scale")
+    vl.add_argument("--max-frames", type=int, default=None, help="deneme için ilk N kare")
+    sub.add_parser("variant-summary", help="variant-loss sonuçlarının tablosu")
     vf = sub.add_parser("verify", help="kayıt üzerindeki hesap = gerçek karede detect() mı? (+ en kalabalık karelerde süre)")
     vf.add_argument("--sets", nargs="+", default=None)
     vf.add_argument("--spread", type=int, default=12, help="set başına aralıklı kare sayısı")
@@ -838,9 +935,13 @@ def main(argv=None):
     elif a.cmd == "current":
         run_current(a.sets or all_sets())
     elif a.cmd == "speed":
-        speed(a.set, a.step, a.rois, a.parallel_ab)
+        speed(a.set, a.step, a.rois, a.parallel_ab, a.msers)
     elif a.cmd == "parts":
         part_times(a.set, a.step)
+    elif a.cmd == "variant-loss":
+        variant_loss(a.set, a.name, a.mser, a.max_frames)
+    elif a.cmd == "variant-summary":
+        variant_summary()
     elif a.cmd == "verify":
         if not verify(a.sets or all_sets(), a.spread, a.crowded):
             sys.exit(1)

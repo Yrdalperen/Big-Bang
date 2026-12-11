@@ -47,7 +47,7 @@ IoU ≥ 0,5 veriyorsa levha "bulunabilir" sayılır.
 | `morphology.enabled` | Maskeye açma/kapama uygulanıp uygulanmayacağı. Şu an `false`. |
 | `hiz_30_candidates.methods` | 30 levhası için birlikte kullanılan aday yöntemleri. Adaylar birleştirilir. |
 | `hiz_30_candidates.edge` | Gri görüntü, Gauss bulanıklaştırma, Canny, kapama, kontur kutuları. |
-| `hiz_30_candidates.mser` | Gri görüntüde MSER bölgeleri (`delta`, en küçük ve en büyük alan, piksel). |
+| `hiz_30_candidates.mser` | Gri görüntüde MSER bölgeleri (`delta`, en küçük ve en büyük alan, tam boyut pikseli). `scale`: MSER'in çalıştığı görüntü boyutu (1 = tam, 0,5 = yarım; kutular tam boyuta geri taşınır). `full_band`: karma MSER; açıkken ufuk bandında (`y_min`–`y_max`, tam karenin y'si, `frame_size` kamerası için) ayrıca tam boyutta MSER çalışır; merkezi bantta ve uzun kenarı ≤ `max_long` olan kutular tam boyuttan, diğerleri `scale` boyutundan alınır; şerit bant ± `margin` satırdır (bkz. "MSER: karma boyut"). |
 | `hiz_30_candidates.gray_mask` | Düşük doygunluklu ve parlak pikseller (levhanın beyaz-gri zemini). |
 | `color_masks.blue.grouping` | Mavi parçaların gruplanması: `alpha` = birleşme payı (iki parça arasındaki boşluk, büyük olanın yüksekliğinin `alpha` katından küçükse birleşir), `min_part_area` = gruplamaya alınacak en küçük parçanın kutu alanı (piksel). Mavi tablolarındaki gerçekçi ölçüm bu değerlerle yapıldı. |
 | `preprocess.clahe` | V kanalında bölgesel kontrast eşitleme. **Kapalı; değerler ölçülmedi** (OpenCV'de yaygın başlangıç değerleri). Açılırsa bütün eşikler yeniden ölçülmeli. |
@@ -560,6 +560,56 @@ dahil) etkiler. Bu yüzden `detect()`'e konmadı; hattı yöneten tarafta (pipel
 - CLAHE nesnesi (`preprocess.py`) hâlâ paylaşılıyor; CLAHE kapalı ve hazırlama ana iş parçacığında
   yapıldığı için şimdilik sorun değil. CLAHE açılır ve `detect()` aynı anda çağrılırsa ele alınmalı.
 
+### MSER: karma boyut (11 Aralık) — kayıpsız değil, bilinçli istisna
+
+**Neden?** MSER `detect()` süresinin ~%64'ü (bkz. "Paralel aday üretimi"); paralel çalışmada toplam süre
+MSER'in süresine eşit.
+
+**Ölçülen seçenekler.** Hız: `speed --msers`, Kaan'ın bilgisayarı, aynı 422 karede, aynı programda.
+Kayıp: `variant-loss`, 6 set, sayılan train/val levhası olan 6.690 karede gerçek `detect()` (seçenekle) bugünkü
+kayıtla görünüm görünüm; train ve val ayrı; test sayılmadı. Kontrol (bugünkü ayar) her yerde 0/0.
+
+| Seçenek | Hız (güneşli / ıslak) | Train kayıp (kazanç) | Val kayıp | Kare bazında train | Oturumda en az bir kez, train |
+|---|---|---|---|---|---|
+| Tam boyut (önceki) | — | — | — | %95,80 | 1.048 / 1.074 |
+| delta 5 | −%11,5 / −%11,2 | 50 | 6 | %94,90 | −4 |
+| min_area 100 | −%2,2 / −%1,9 | 0 | 0 | %95,80 | 0 |
+| min_area 200 | −%4,9 / −%5,1 | 34 | 0 | %95,19 | −2 |
+| 0,75 boyut | −%0 … −%19 (tutarsız) | 35 (12) | 0 | %95,39 | −3 |
+| Yarım boyut | −%30 … −%47 | 70 (14) | 2 | %94,80 | −2 |
+| **Karma** (bant tam, gerisi yarım) | **−%24,3 / −%37,5** | **6 (0)** | **0** | **%95,69** | **0** |
+
+Güneşli setin hızı akşam ölçümlerinde öğleden sonrakinden ~20 ms yavaş çıktı (nedeni ölçülmedi); aynı ölçümdeki
+karşılaştırmalar geçerli, kesin değerler Alperen'in bilgisayarında ölçülecek.
+
+**Yarım boyutta ne kayboluyordu?** Train kayıplarının 65/70'ini bugün sadece tam boyut MSER buluyor; 66/72'sinin
+merkezi ufkun ±20 px'i içinde (hepsi ±60 px), uzun kenar medyanı 32 px: uzaktaki küçük levhalar. Kaybın yarısı
+tek bir Yol Ver levhası (138 görünümden 35'i): arkasında kırmızı park etmiş arabalar var, kırmızı maske levhayı
+arabalarla birleştiriyor (IoU 0,31–0,37); levhayı yalnız tam boyut MSER beyaz iç üçgeninden buluyor.
+
+**Karma.** MSER bütün görüntüde yarım boyutta + ufuk bandında (y 300–420 = ufuk ± 60) tam boyutta, iki ayrı
+iş olarak (paralelde aynı anda). Bölüşüm: merkezi bantta ve uzun kenarı ≤ 60 px olan kutular tam boyuttan,
+diğerleri yarım boyuttan (çift aday olmasın). Bant ve 60 px, yarım boyutta kaybolan **train** görünümlerinden
+seçildi; val'de kayıp 0 (bağımsız kontrol).
+
+**Kalan 6 kayıp** (hepsi 30 levhası, 2 durum; biri 5 hava setinde): gözle bakıldı, ikisi de karenin sağ
+kenarında; levhanın neredeyse tamamı kadraj dışında, ~22×180 px'lik bir şerit görünüyor. Uzun kenarı 60 px'ten
+büyük olduğu için yarım boyuttan alınıyor ve orada bulunamıyor. Düzgün görünen levha kaybı yok.
+
+**Karar: karma, kayıpsız değil (bilinçli istisna).** 6 görünüm (kare bazında train −0,11 puan, set başına
+0–2: %0–0,17), "oturumda en az bir kez" kaybı yok; karşılığında `detect()` −%24 … −%38. Kutu oturması
+IoU 0,899 → 0,896. Geri dönüş: `full_band.enabled: false` → yarım boyut; `scale: 1` → önceki tam boyut, birebir.
+
+**Kayıtlar.** Ölçüm kaydı (`candidate_cache`) karma ayarla yeniden alındı (`verify` 84/84); önceki (tam boyut
+MSER) `candidate_cache_tam_mser`. Bugünkü JSON ile 6 sette bulunan: 1117 / 1118 / 1127 / 1128 / 1107 / 1122;
+karede aday 165,9.
+
+**Bilinen durum:**
+- Trafikte levhaların yanında kırmızı araçlar daha sık olacak; kırmızı maske birleştirdiğinde levhayı MSER bulur.
+  Bant dışındaki (yakın) levhalarda MSER yarım boyutta; bunun trafikteki etkisi ölçülmedi.
+- Bant piksel cinsinden ve 1280×720 kamera için; başka boyutta kare gelirse `detect()` `FrameSizeError` verir.
+- Sınıflandırıcıya etkisi (kutu oturmasındaki küçük değişim) ölçülmedi; uçtan uca hatta ölçülecek.
+
 ## 8. Hava koşullarında karşılaştırma
 
 Tartışmalı seçenekler 6 sette ölçüldü. Her sette **aynı ayar levhaları** (train + val) kullanıldı;
@@ -653,6 +703,9 @@ python experiments/scripts/measure_filters.py --cache-dir <klasör> current
 python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --rois A:0,1,0.216667,1 B:0,1,0.131944,1
 python experiments/scripts/measure_filters.py parts --set ClearNoon_b0 --step 10
 python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --parallel-ab
+python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --msers d5:5,60,50000,1 a100:3,100,50000,1 a200:3,200,50000,1 yarim:3,60,50000,0.5 ucdortte:3,60,50000,0.75 karma:3,60,50000,0.5,1
+python experiments/scripts/measure_filters.py variant-loss --set <set> --name <ad> --mser <delta,min_area,max_area,scale[,1=karma]>
+python experiments/scripts/measure_filters.py variant-summary
 python experiments/scripts/measure_filters.py verify
 ```
 Yokuş benzetimleri ve görünüm görünüm karşılaştırma ayrı analiz betikleriyle yapıldı (repoda değil).

@@ -18,7 +18,7 @@ from src.image_processing.detect import (GROUPS, FrameSizeError, apply_filters, 
                                          detect_unfiltered, filter_min_side, generate_candidates,
                                          position_mask, shape_mask)
 from src.image_processing.masks import (blue_candidates, blue_mask, group_boxes, hiz30_candidates,
-                                        red_candidates, red_mask)
+                                        mser_candidates, mser_hybrid_jobs, red_candidates, red_mask)
 from src.image_processing.preprocess import prepare, roi_bounds, shift_boxes
 
 GRAY_BG = (90, 90, 90)          # BGR: doygunluğu düşük, koyu gri zemin
@@ -36,7 +36,8 @@ def iou(a, b):
 
 
 def cfg_synthetic():
-    """Gerçek ayarların kopyası, kameraya göre ölçülmüş iki ayar KAPALI: konum filtresi ve ROI (gökyüzü kırpma).
+    """Gerçek ayarların kopyası, kameraya göre ölçülmüş ayarlar KAPALI: konum filtresi, ROI (gökyüzü kırpma) ve
+    karma MSER (ufuk bandı tam boyut, gerisi yarım boyut; MSER tam boyuta döner).
     Yapay (küçük) karelerle çalışan testler bunu kullanır: bu iki ayar 1280x720 kamera için ölçüldü; yapay karede
     nesne "gökyüzünde" kalıp atılır ya da üstü kırpılır, farklı boyuttaki kare de hata verir. Böylece bu testler
     sadece kendi işini sınar, ölçümle değişen ayarlara bağlı kalmaz. Konum ve ROI'nin kendisi TestPosition'da
@@ -44,6 +45,8 @@ def cfg_synthetic():
     cfg = copy.deepcopy(load_config())
     cfg["filters"]["position"]["enabled"] = False
     cfg["preprocess"]["roi"]["enabled"] = False
+    cfg["hiz_30_candidates"]["mser"]["scale"] = 1                  # karma MSER (bant 1280x720 için) kapalı
+    cfg["hiz_30_candidates"]["mser"]["full_band"]["enabled"] = False
     return cfg
 
 
@@ -155,6 +158,19 @@ class TestHiz30(unittest.TestCase):
         boxes, _ = hiz30_candidates(p["gray"], p["hsv"], cfg)
         self.assertTrue(any(iou(b, [130, 60, 191, 181]) > 0.8 for b in boxes))
 
+    def test_mser_scale(self):
+        # scale 1 = eski hesap; scale 0,5: küçük görüntüde bulunan kutu tam boyuta geri taşınır
+        img = canvas()
+        cv2.rectangle(img, (130, 60), (190, 180), WHITE, -1)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        m = dict(cfg_synthetic()["hiz_30_candidates"]["mser"])
+        full, _ = mser_candidates(gray, dict(m, scale=1))
+        half, areas = mser_candidates(gray, dict(m, scale=0.5))
+        self.assertTrue(any(iou(b, [130, 60, 191, 181]) > 0.9 for b in full))
+        self.assertTrue(any(iou(b, [130, 60, 191, 181]) > 0.9 for b in half))
+        self.assertTrue(all(0 <= b[0] < b[2] <= 320 and 0 <= b[1] < b[3] <= 240 for b in half))
+        self.assertEqual(len(half), len(areas))
+
 
 class TestDetect(unittest.TestCase):
     def test_output_format(self):
@@ -183,7 +199,7 @@ class TestDetect(unittest.TestCase):
         img = canvas()
         cv2.rectangle(img, (100, 100), (109, 109), RED, -1)       # 10 x 10 px kırmızı leke
         small = [100, 100, 110, 110]
-        self.assertIn(small, detect_unfiltered(img))                # aday üretiliyor
+        self.assertIn(small, detect_unfiltered(img, cfg_synthetic()))   # aday üretiliyor
         self.assertNotIn(small, detect(img, cfg_synthetic()))     # ama 20 px filtresi atıyor
 
     def test_min_side_from_config(self):
@@ -200,7 +216,7 @@ class TestDetect(unittest.TestCase):
         self.assertEqual(filter_min_side(boxes, 20), [[0, 0, 20, 40]])   # tam 20 kalır
 
     def test_groups_and_roi_coordinates(self):
-        cfg = copy.deepcopy(load_config())
+        cfg = cfg_synthetic()
         cfg["preprocess"]["roi"].update(enabled=True, x_min=0.25, x_max=1.0, y_min=0.0, y_max=1.0)
         img = canvas()
         shape = octagon(200, 120, 40)
@@ -449,6 +465,47 @@ class TestParallel(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as ex:
             got = list(ex.map(lambda im: detect(im, cfg), imgs))
         self.assertEqual(got, expected)
+
+
+class TestHybridMser(unittest.TestCase):
+    """Karma MSER: bütün görüntü küçük boyutta + ufuk bandı tam boyutta. Bant ve boyutlar testin içinde açıkça
+    verilir (320x240 yapay kare); gerçek JSON'daki bant TestRoiConfig benzeri bir testle kontrol edilir."""
+
+    BAND = {"enabled": True, "frame_size": [320, 240], "y_min": 100, "y_max": 140, "margin": 20, "max_long": 30}
+
+    def mser_cfg(self):
+        return dict(cfg_synthetic()["hiz_30_candidates"]["mser"], scale=0.5, full_band=dict(self.BAND))
+
+    def test_small_in_band_comes_from_full_size(self):
+        # Tek koordinatlı küçük beyaz kare bantta: kutusu tam boyut hassasiyetinde dönmeli (yarım boyut çift sayıya yuvarlar)
+        img = canvas()
+        cv2.rectangle(img, (101, 111), (115, 125), WHITE, -1)          # 15 x 15, merkez y 118 (bantta)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        scaled, full = mser_hybrid_jobs(gray, self.mser_cfg(), 0)
+        self.assertIn([101, 111, 116, 126], full()[0])
+        self.assertTrue(all(not (100 <= (b[1] + b[3]) / 2 <= 140 and max(b[2] - b[0], b[3] - b[1]) <= 30)
+                            for b in scaled()[0]))                    # bantta küçük kutu küçük boyuttan gelmez
+
+    def test_outside_band_comes_from_scaled(self):
+        img = canvas()
+        cv2.rectangle(img, (200, 20), (260, 80), WHITE, -1)            # bandın dışında, büyük
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        scaled, full = mser_hybrid_jobs(gray, self.mser_cfg(), 0)
+        self.assertTrue(any(iou(b, [200, 20, 261, 81]) > 0.9 for b in scaled()[0]))
+        self.assertFalse(any(iou(b, [200, 20, 261, 81]) > 0.5 for b in full()[0]))   # çift aday yok
+
+    def test_real_config_band(self):
+        cfg = load_config()
+        m = cfg["hiz_30_candidates"]["mser"]
+        self.assertEqual(m["full_band"]["frame_size"], cfg["filters"]["position"]["frame_size"])
+        self.assertLessEqual(m["full_band"]["y_min"], cfg["filters"]["position"]["horizon_y"])
+        self.assertGreaterEqual(m["full_band"]["y_max"], cfg["filters"]["position"]["horizon_y"])
+
+    def test_band_frame_size_mismatch_raises(self):
+        cfg = cfg_synthetic()
+        cfg["hiz_30_candidates"]["mser"].update(scale=0.5, full_band=dict(self.BAND, frame_size=[1280, 720]))
+        with self.assertRaises(FrameSizeError):
+            generate_candidates(canvas(), cfg)
 
 
 if __name__ == "__main__":

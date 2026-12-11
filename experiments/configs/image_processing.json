@@ -55,7 +55,9 @@
     "mser": {
       "delta": 3,
       "min_area": 60,
-      "max_area": 50000
+      "max_area": 50000,
+      "scale": 0.5,
+      "full_band": {"enabled": true, "frame_size": [1280, 720], "y_min": 300, "y_max": 420, "margin": 40, "max_long": 60}
     },
     "gray_mask": {
       "s_max": 20,
