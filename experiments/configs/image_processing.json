@@ -28,10 +28,10 @@
       "tile_grid_size": 8
     },
     "roi": {
-      "enabled": false,
+      "enabled": true,
       "x_min": 0.0,
       "x_max": 1.0,
-      "y_min": 0.0,
+      "y_min": 0.216667,
       "y_max": 1.0
     }
   },
@@ -55,19 +55,24 @@
     "mser": {
       "delta": 3,
       "min_area": 60,
-      "max_area": 50000
+      "max_area": 50000,
+      "scale": 0.5,
+      "full_band": {"enabled": true, "frame_size": [1280, 720], "y_min": 300, "y_max": 420, "margin": 40, "max_long": 60}
     },
     "gray_mask": {
       "s_max": 20,
       "v_min": 100
     }
   },
+  "parallel": true,
   "filters": {
     "min_side": 20,
     "border_tol": 0,
     "max_long": {"red": 239, "blue": 113, "hiz_30": 281},
     "aspect": {"red": [0.5, 2.16], "blue": [0.53, 1.79], "hiz_30": [0.09, 2.2]},
     "min_extent": {"red": 0.17, "blue": 0.1, "hiz_30": null},
-    "dedupe_iou": 0.97
+    "dedupe_iou": 0.97,
+    "cross_group_dedupe": false,
+    "position": {"enabled": true, "frame_size": [1280, 720], "horizon_y": 360, "c": 80, "band": [219, 638], "min_ratio": 0.122}
   }
 }
