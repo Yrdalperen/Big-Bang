@@ -34,13 +34,15 @@ def iou(a, b):
     return inter / union if union else 0.0
 
 
-def cfg_no_position():
-    """Gerçek ayarların kopyası, konum filtresi KAPALI. Yapay (küçük) karelerle detect() sınayan testler bunu kullanır:
-    konum eşikleri 1280x720 kamera için ölçüldü (piksel cinsinden); yapay karede nesne "gökyüzünde" kalıp atılır,
-    farklı boyuttaki kare de hata verir. Böylece bu testler sadece kendi işini sınar, ölçümle değişen eşiklere
-    bağlı kalmaz. Konum filtresinin kendisi TestPosition'da sınanır."""
+def cfg_synthetic():
+    """Gerçek ayarların kopyası, kameraya göre ölçülmüş iki ayar KAPALI: konum filtresi ve ROI (gökyüzü kırpma).
+    Yapay (küçük) karelerle çalışan testler bunu kullanır: bu iki ayar 1280x720 kamera için ölçüldü; yapay karede
+    nesne "gökyüzünde" kalıp atılır ya da üstü kırpılır, farklı boyuttaki kare de hata verir. Böylece bu testler
+    sadece kendi işini sınar, ölçümle değişen ayarlara bağlı kalmaz. Konum ve ROI'nin kendisi TestPosition'da
+    (gerçek JSON ile, gerçek kamera boyutunda) sınanır."""
     cfg = copy.deepcopy(load_config())
     cfg["filters"]["position"]["enabled"] = False
+    cfg["preprocess"]["roi"]["enabled"] = False
     return cfg
 
 
@@ -65,7 +67,7 @@ class TestConfig(unittest.TestCase):
 
 class TestPreprocess(unittest.TestCase):
     def test_shapes_and_offset(self):
-        p = prepare(canvas())
+        p = prepare(canvas(), cfg_synthetic())
         self.assertEqual(p["hsv"].shape, (240, 320, 3))
         self.assertEqual(p["gray"].shape, (240, 320))
         self.assertEqual(p["offset"], (0, 0))          # ROI kapalı
@@ -93,14 +95,14 @@ class TestPreprocess(unittest.TestCase):
 
 class TestRed(unittest.TestCase):
     def setUp(self):
-        self.cfg = load_config()
+        self.cfg = cfg_synthetic()
 
     def test_finds_octagon(self):
         img = canvas()
         shape = octagon(160, 120, 40)
         cv2.fillPoly(img, [shape], RED)
         x, y, w, h = cv2.boundingRect(shape)            # çizilen şeklin gerçek sınırı
-        boxes, _ = red_candidates(prepare(img)["hsv"], self.cfg)
+        boxes, _ = red_candidates(prepare(img, self.cfg)["hsv"], self.cfg)
         self.assertEqual(len(boxes), 1)
         self.assertGreater(iou(boxes[0], [x, y, x + w, y + h]), 0.9)
 
@@ -113,12 +115,12 @@ class TestRed(unittest.TestCase):
         img = canvas()
         cv2.rectangle(img, (20, 20), (80, 80), (0, 200, 0), -1)      # yeşil
         cv2.rectangle(img, (200, 20), (260, 80), (0, 0, 50), -1)     # çok karanlık kırmızı (V < 80)
-        self.assertEqual(red_candidates(prepare(img)["hsv"], self.cfg)[0], [])
+        self.assertEqual(red_candidates(prepare(img, self.cfg)["hsv"], self.cfg)[0], [])
 
 
 class TestBlue(unittest.TestCase):
     def setUp(self):
-        self.cfg = load_config()
+        self.cfg = cfg_synthetic()
 
     def test_three_parts_grouped_into_one(self):
         # Yaya geçidi gibi: mavi kare, ortasındaki beyaz üçgen onu parçalara böler
@@ -127,7 +129,7 @@ class TestBlue(unittest.TestCase):
         # Gerçek levhadaki gibi: üçgenin tepesi üst kenara, tabanı yan kenarlara değer -> mavi 3 parça olur
         tri = np.array([(160, 79), (119, 150), (201, 150)], np.int32)
         cv2.fillPoly(img, [tri], WHITE)
-        p = prepare(img)
+        p = prepare(img, self.cfg)
         n_parts = cv2.connectedComponents(blue_mask(p["hsv"], self.cfg), connectivity=8)[0] - 1
         self.assertGreaterEqual(n_parts, 2)              # gerçekten parçalara bölünmüş olmalı
         boxes, _ = blue_candidates(p["hsv"], self.cfg)
@@ -138,7 +140,7 @@ class TestBlue(unittest.TestCase):
         self.assertEqual(len(boxes), 2)
 
     def test_empty_frame(self):
-        self.assertEqual(blue_candidates(prepare(canvas())["hsv"], self.cfg)[0], [])
+        self.assertEqual(blue_candidates(prepare(canvas(), self.cfg)["hsv"], self.cfg)[0], [])
 
 
 class TestHiz30(unittest.TestCase):
@@ -147,8 +149,9 @@ class TestHiz30(unittest.TestCase):
         cv2.rectangle(img, (130, 60), (190, 180), WHITE, -1)
         cv2.rectangle(img, (130, 60), (190, 180), (20, 20, 20), 2)
         cv2.putText(img, "30", (138, 135), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (20, 20, 20), 3)
-        p = prepare(img)
-        boxes, _ = hiz30_candidates(p["gray"], p["hsv"], load_config())
+        cfg = cfg_synthetic()
+        p = prepare(img, cfg)
+        boxes, _ = hiz30_candidates(p["gray"], p["hsv"], cfg)
         self.assertTrue(any(iou(b, [130, 60, 191, 181]) > 0.8 for b in boxes))
 
 
@@ -156,7 +159,7 @@ class TestDetect(unittest.TestCase):
     def test_output_format(self):
         img = canvas()
         cv2.fillPoly(img, [octagon(160, 120, 40)], RED)
-        boxes = detect(img, cfg_no_position())
+        boxes = detect(img, cfg_synthetic())
         self.assertIsInstance(boxes, list)
         self.assertTrue(boxes, "en az bir kutu dönmeli (boş listeyle geçmesin)")
         for b in boxes:
@@ -170,20 +173,20 @@ class TestDetect(unittest.TestCase):
         shape = octagon(160, 120, 40)
         cv2.fillPoly(img, [shape], RED)
         x, y, w, h = cv2.boundingRect(shape)
-        self.assertTrue(any(iou(b, [x, y, x + w, y + h]) > 0.9 for b in detect(img, cfg_no_position())))
+        self.assertTrue(any(iou(b, [x, y, x + w, y + h]) > 0.9 for b in detect(img, cfg_synthetic())))
 
     def test_empty_frame(self):
-        self.assertEqual(detect(canvas(), cfg_no_position()), [])
+        self.assertEqual(detect(canvas(), cfg_synthetic()), [])
 
     def test_small_candidate_dropped(self):
         img = canvas()
         cv2.rectangle(img, (100, 100), (109, 109), RED, -1)       # 10 x 10 px kırmızı leke
         small = [100, 100, 110, 110]
         self.assertIn(small, detect_unfiltered(img))                # aday üretiliyor
-        self.assertNotIn(small, detect(img, cfg_no_position()))     # ama 20 px filtresi atıyor
+        self.assertNotIn(small, detect(img, cfg_synthetic()))     # ama 20 px filtresi atıyor
 
     def test_min_side_from_config(self):
-        cfg = cfg_no_position()
+        cfg = cfg_synthetic()
         img = canvas()
         cv2.rectangle(img, (100, 100), (109, 109), RED, -1)
         cfg["filters"]["min_side"] = 0
@@ -212,12 +215,12 @@ class TestAreas(unittest.TestCase):
     """Bölge alanları (doluluk filtresi için): kutu sayısıyla aynı uzunlukta ve doğru değerde mi?"""
 
     def setUp(self):
-        self.cfg = load_config()
+        self.cfg = cfg_synthetic()
 
     def test_red_square_area_and_fill(self):
         img = canvas()
         cv2.rectangle(img, (100, 100), (139, 139), RED, -1)            # 40 x 40 dolu kare
-        boxes, areas = red_candidates(prepare(img)["hsv"], self.cfg)
+        boxes, areas = red_candidates(prepare(img, self.cfg)["hsv"], self.cfg)
         i = boxes.index([100, 100, 140, 140])
         self.assertEqual(areas[i], 1600)                                # doluluk = 1600 / 1600 = 1,0
 
@@ -225,7 +228,7 @@ class TestAreas(unittest.TestCase):
         # Alan = maskedeki piksel sayısı, birebir (tahmini eşik yok)
         img = canvas()
         cv2.rectangle(img, (100, 100), (139, 139), RED, 2)             # içi boş çerçeve, tek leke
-        hsv = prepare(img)["hsv"]
+        hsv = prepare(img, self.cfg)["hsv"]
         boxes, areas = red_candidates(hsv, self.cfg)
         self.assertEqual(len(boxes), 1)
         self.assertEqual(areas[0], cv2.countNonZero(red_mask(hsv, self.cfg)))
@@ -235,7 +238,7 @@ class TestAreas(unittest.TestCase):
         def fill(thickness):
             img = canvas()
             cv2.rectangle(img, (100, 100), (139, 139), RED, thickness)
-            boxes, areas = red_candidates(prepare(img)["hsv"], self.cfg)
+            boxes, areas = red_candidates(prepare(img, self.cfg)["hsv"], self.cfg)
             b = boxes[0]
             return areas[0] / ((b[2] - b[0]) * (b[3] - b[1]))
         self.assertLess(fill(2), 0.5 * fill(-1))                        # -1 = dolu kare
@@ -309,7 +312,7 @@ class TestFilters(unittest.TestCase):
         self.assertEqual(len(apply_filters(groups, cfg, (self.H, self.W))), 2)       # farklı gruplar: ikisi de kalır
 
     def test_detect_drops_giant_red_region(self):
-        cfg = cfg_no_position()
+        cfg = cfg_synthetic()
         cfg["filters"].update(self.F)
         img = canvas(640, 480)
         cv2.rectangle(img, (100, 100), (349, 349), RED, -1)                        # 250 x 250 dolu kırmızı
@@ -377,7 +380,8 @@ class TestPosition(unittest.TestCase):
             self.assertIn(k, f["position"])
 
     def test_real_config_end_to_end(self):
-        """Gerçek JSON, gerçek kamera boyutu: ufuk hizasındaki kırmızı levha bulunur, gökyüzündeki bulunmaz."""
+        """Gerçek JSON (konum + ROI açık), gerçek kamera boyutu: ufuk hizasındaki kırmızı levha bulunur,
+        gökyüzündeki bulunmaz."""
         p = load_config()["filters"]["position"]
         fw, fh = p["frame_size"]
         for cy, expected in ((p["horizon_y"], True), (60, False)):
@@ -387,7 +391,24 @@ class TestPosition(unittest.TestCase):
             x, y, w, h = cv2.boundingRect(shape)
             hit = lambda boxes: any(iou(b, [x, y, x + w, y + h]) > 0.9 for b in boxes)
             self.assertEqual(hit(detect(img)), expected, f"merkez y = {cy}")
-            self.assertTrue(hit(detect(img, cfg_no_position())))             # konum kapalıyken bulunur: atan konum
+            self.assertTrue(hit(detect(img, cfg_synthetic())))             # konum ve ROI kapalıyken bulunur: atan bu ikisi
+
+
+class TestRoiConfig(unittest.TestCase):
+    """Gerçek JSON'daki ROI (gökyüzü kırpma): kesir, ölçülen piksel satırına karşılık geliyor mu?"""
+
+    def test_real_roi_bounds(self):
+        cfg = load_config()
+        roi, p = cfg["preprocess"]["roi"], cfg["filters"]["position"]
+        fw, fh = p["frame_size"]
+        x1, y1, x2, y2 = roi_bounds((fh, fw), roi)
+        self.assertEqual((x1, x2, y2), (0, fw, fh))          # yanlar ve alt kırpılmıyor (levhalar kenarlara kadar iniyor)
+        self.assertEqual(y1, 156)                            # ölçülen kesim: üstten 156 satır (gerekçeler: "Gökyüzü kırpma")
+        self.assertLess(y1, p["band"][0])                    # kesim, konum bandının üstünde kalmalı
+
+    def test_roi_off_processes_whole_frame(self):
+        cfg = cfg_synthetic()
+        self.assertEqual(roi_bounds((720, 1280), cfg["preprocess"]["roi"]), (0, 0, 1280, 720))
 
 
 if __name__ == "__main__":

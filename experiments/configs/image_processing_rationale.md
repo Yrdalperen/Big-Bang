@@ -51,7 +51,7 @@ IoU ≥ 0,5 veriyorsa levha "bulunabilir" sayılır.
 | `hiz_30_candidates.gray_mask` | Düşük doygunluklu ve parlak pikseller (levhanın beyaz-gri zemini). |
 | `color_masks.blue.grouping` | Mavi parçaların gruplanması: `alpha` = birleşme payı (iki parça arasındaki boşluk, büyük olanın yüksekliğinin `alpha` katından küçükse birleşir), `min_part_area` = gruplamaya alınacak en küçük parçanın kutu alanı (piksel). Mavi tablolarındaki gerçekçi ölçüm bu değerlerle yapıldı. |
 | `preprocess.clahe` | V kanalında bölgesel kontrast eşitleme. **Kapalı; değerler ölçülmedi** (OpenCV'de yaygın başlangıç değerleri). Açılırsa bütün eşikler yeniden ölçülmeli. |
-| `preprocess.roi` | İlgi bölgesi: karenin sadece bu oranlar (0–1) arasındaki kısmı işlenir. **Kapalı; değerler henüz ölçülmedi** (0–1 = bütün kare). |
+| `preprocess.roi` | İlgi bölgesi (gökyüzü kırpma): karenin sadece bu oranlar (0–1) arasındaki kısmı işlenir, kutular sonra tam karenin koordinatına taşınır. **Açık:** üstten `y_min` = 0,216667 (1280×720 karede 156 satır) kesilir; yanlar ve alt kırpılmaz (bkz. "Gökyüzü kırpma"). `enabled: false` kırpmayı kapatır. |
 | `filters.min_side` | Kısa kenarı bu değerden (piksel) küçük adaylar atılır. Değerlendirme kuralıyla aynı tutuldu (bkz. "Aday filtreleri" bölümü). |
 | `filters.border_tol` | Kare kenarına bu kadar piksel yakın kutular "kenara değen" sayılır ve en-boy filtresinden muaftır. |
 | `filters.max_long` | Renk grubu başına: uzun kenarı bu değerden (piksel) büyük adaylar atılır. |
@@ -446,6 +446,75 @@ Kod doğru çalışıyordu; testlerin varsayımı eskimişti. Düzeltme:
 - Filtreler adayları değiştirdiği için "levha değil" örnekleri (`src/integration/make_negatives.py`)
   yeniden üretilmelidir.
 
+### Gökyüzü kırpma (ROI, 11 Aralık)
+
+**Amaç: hız.** Konum filtresi adaylar üretildikten sonra çalışır; `detect()`'in en pahalı kısmını (MSER,
+kenar bulma) kısaltmaz. Kırpma, levha olamayacak üst bölgeyi bu işlemlere hiç vermez. 9 Aralık kararı:
+"ROI sadece hız sorunu çıkarsa" (50 ms hedefiyle koşul oluştu).
+
+**Kesim çizgisi** (etiketlerden; sayılan levhalar, kısa kenar ≥ 20): alt sınırlar için
+min(değer / 1,2, değer − 40 px), üst sınırlar için max(değer × 1,2, değer + 40 px), kareyle sınırlı.
+40 px, konum filtresindeki yokuş payıyla aynı.
+
+| | Etiket uçları | Kesim | İşlenen alan |
+|---|---|---|---|
+| A: train etiketleri | y 196,1 – 616,4; x 0 – 1279 | y 156 – 720 | %78,3 |
+| B: train + val etiketleri | y 135,8 – 616,4 | y 95 – 720 | %86,8 |
+
+Yanlar ve alt kırpılamıyor: levhalar kare kenarlarına kadar ve y 616'ya kadar iniyor.
+
+**Val kontrolü (A).** 1.416 val görünümünden 6'sı kesimin dışında; bu 6 görünüm tek bir etiket (aynı kare,
+6 hava setinde): kare kenarına değen 45×248 px Kasis kutusu, üstü y = 136. Bu etiket kırpma olmadan ve
+filtreler kapalıyken de bulunamıyor (en iyi aday IoU 0,21–0,25). B bu etiketi de içerir.
+
+**Kayıp.** A ve B için adaylar kırpılmış karelerden yeniden kaydedildi; bugünkü bütün filtrelerle (konum
+dahil) train + val, 6 set, resmi eşleştirme:
+
+| | Bulunan (6 set) | Kayıp | Karede aday |
+|---|---|---|---|
+| Kırpma yok | 1119 / 1118 / 1128 / 1129 / 1108 / 1123 | — | 165,1 |
+| A (y 156) | aynı | **0** | 167,2 |
+| B (y 95) | aynı | **0** | 165,3 |
+
+Bulunan görünümler tek tek karşılaştırıldı: iki seçenekte de kaybolan 0, yeni bulunan 0. Kesim
+çizgisinde birkaç yeni aday oluşuyor (A'da karede +2,1).
+
+**Hız** (Kaan'ın bilgisayarı, `speed` komutu: aynı karelerde, aynı programda, seçenekler her karede
+dönüşümlü; test levhası olan kareler hariç, 10 karede bir, 422 kare):
+
+| Set | Kırpma yok ort / p95 | A ort / p95 | B ort / p95 |
+|---|---|---|---|
+| ClearNoon b0 | 62,7 / 85,9 ms | 52,0 / 69,1 ms (**−%17,0**) | 56,1 / 75,2 ms (−%10,5) |
+| WetNoon b0 | 69,2 / 100,3 ms | 57,0 / 82,3 ms (**−%17,6**) | 61,6 / 88,0 ms (−%10,9) |
+
+**Yokuş benzetimi (sadece train).** Görüntü 20–100 px yukarı kaydırıldı (~1,8°–8,9° eğim; hesap:
+atan(k / 640)); üstü y < 320 olan train levhası içeren 97 kare × 6 set, 636 görünüm. Aynı kaydırılmış
+karede kırpma yok / A / B karşılaştırıldı; kırpmanın kaybı = kırpmasız bulunup kırpınca bulunamayan.
+
+| Kayma | 20 | 40 | 60 | 80 | 100 px |
+|---|---|---|---|---|---|
+| A kaybı, konum açık | 0 | 0 | 0 | 0 | 0 |
+| A kaybı, konum kapalı | 0 | 0 | 0 | 0 | 0 |
+| Konum kapalıyken tepesi A kesiminin üstüne çıkan, bulunan görünüm | 0 | 0 | 12 | 30 | 48 |
+
+B'nin kaybı her durumda 0. Son satır benzetimin zor durumu gerçekten sınadığını gösterir: A bu
+görünümlerin tepesini kesiyor, levha yine bulunuyor. Konum filtresi açıkken kırpmadan daha sıkıdır
+(kutu merkezi ≥ 219); yokuşta asıl sınırlayan odur. Benzetimde perspektif değişimi yok.
+
+**Karar: A.** A ve B ölçüldü; ikisi de kayıpsız ve benzetimde ~9°'ye kadar dayanıklı. A iki sette de
+B'den ~%7 hızlı olduğu için seçildi. `enabled: false` ile kapanır; konum filtresinden bağımsızdır.
+
+**Kayıtlar.** Ölçüm kaydı (`candidate_cache`) artık ROI A ile alınmış kayıttır; kırpmasız kayıt
+`candidate_cache_roi_yok`, B `candidate_cache_roi_b` klasöründe. `verify` kayıttaki ROI ile JSON'daki ROI
+aynı değilse durur: ROI kapatılırsa `--cache-dir experiments/results/detection/candidate_cache_roi_yok`.
+
+**Testler.** ROI açılınca yapay 320×240 karelerle çalışan 7 test kırıldı (üstten 52 px kesiliyor,
+kutular kırpılmış koordinatta). Yapay kare kullanan testler artık `cfg_synthetic()` kullanır (gerçek JSON,
+konum ve ROI kapalı). Yeni `TestRoiConfig`: JSON'daki kesir 156. satıra karşılık geliyor, kesim konum
+bandının üstünde; uçtan uca test gerçek JSON'la (konum + ROI açık) yapılır.
+
+**Bilinen durum:** Kırpma adayları değiştirdiği için `make_negatives` yeniden üretilmelidir.
+
 ## 8. Hava koşullarında karşılaştırma
 
 Tartışmalı seçenekler 6 sette ölçüldü. Her sette **aynı ayar levhaları** (train + val) kullanıldı;
@@ -495,13 +564,17 @@ Kaynak: `python experiments/scripts/measure_image_processing.py compare_colors -
   ölçülmedi.
 - **IoU 0,5** çalışma değeri. Proje eşiği farklıysa sonuçlar değişir.
 - **Konum filtresi düz yol ve sabit kamera varsayar** (ufuk y = 360, kare 1280×720). Yokuşta ufuk kayar;
-  benzetimde ~4°'ye kadar kayıp yok (bkz. "Konum filtresi"). Kamera değişirse eşikler yeniden ölçülmeli.
+  benzetimde ~4°'ye kadar kayıp yok (bkz. "Konum filtresi"). Gökyüzü kırpma da aynı kamera için ölçüldü
+  (benzetimde ~9°'ye kadar kayıp yok). Kamera değişirse ikisi de yeniden ölçülmeli.
 - **Şekil kuralları henüz yok.** Basit köşe sayımı (`approxPolyDP`) Dur levhasında çalışıyor ama
   üçgenlerde (Yol Ver, Kasis) güvenilir değil. (Kaynak: `python experiments/scripts/measure_image_processing.py corners`)
 - **Hız kaydı eski filtrelerle yapıldı.** 10 Aralık, Kaan'ın bilgisayarı (Windows), 6 set, sırayla, 10 karede
   bir: `detect()` ortalama 103,6 ms / p95 151,4 ms (filtreler a-e). Alperen'in bilgisayarında (9700X,
-  `pipeline.py`, ClearNoon b0 val, 5 karede bir): `detect` ortalama 54,1 ms, p95 83,2 ms. Konum filtresinden
-  sonra yeniden ölçülecek. Karede aday sayısı ölçüldü (bkz. "Aday filtreleri").
+  `pipeline.py`, ClearNoon b0 val, 5 karede bir): `detect` ortalama 54,1 ms, p95 83,2 ms.
+  Konum filtresinden sonra (11 Aralık, aynı yöntem, Kaan'ın bilgisayarı): ortalama 58,9 ms, p95 77,8 ms; bu kayıt
+  10 Aralık ile aynı koşulda alınmadı (kırpmasız ortalama bile düştü), farkın tamamı filtreye yazılamaz.
+  ROI eklenince aynı programdaki karşılaştırmada ayrıca −%17. Kesin etki Alperen'in bilgisayarında
+  aynı oturumda önce/sonra ölçümüyle görülecek.
 
 ## 10. Sonuçları tekrar üretmek
 
@@ -528,8 +601,14 @@ python experiments/scripts/measure_filters.py position --stage check
 python experiments/scripts/measure_filters.py position --stage check --cs 80
 python experiments/scripts/measure_filters.py position --stage final --c 80 --write-config
 python experiments/scripts/measure_filters.py options
+python experiments/scripts/measure_filters.py roi --stage check
+python experiments/scripts/measure_filters.py roi --stage final
+python -u experiments/scripts/measure_filters.py --cache-dir <klasör> cache --weather <W> --blur <B> --roi 0 1 0.216667 1
+python experiments/scripts/measure_filters.py --cache-dir <klasör> current
+python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --rois A:0,1,0.216667,1 B:0,1,0.131944,1
 python experiments/scripts/measure_filters.py verify
 ```
+Yokuş benzetimleri ve görünüm görünüm karşılaştırma ayrı analiz betikleriyle yapıldı (repoda değil).
 
 `verify`, JSON'daki filtreler ya da `src/image_processing/detect.py` her değiştiğinde yeniden çalıştırılır:
 "AYNI" değilse tablolar artık canlı kodu anlatmıyordur.

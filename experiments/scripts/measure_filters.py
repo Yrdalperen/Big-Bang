@@ -32,6 +32,14 @@ Kullanım (repo kökünden):
   python experiments/scripts/measure_filters.py position --stage final --c <check'te seçilen> --write-config
   python experiments/scripts/measure_filters.py options
   python experiments/scripts/measure_filters.py verify
+  python experiments/scripts/measure_filters.py roi --stage check
+  python -u experiments/scripts/measure_filters.py --cache-dir <klasör> cache --weather <W> --blur <B> --roi <x_min> <x_max> <y_min> <y_max>
+  python experiments/scripts/measure_filters.py --cache-dir <klasör> current
+  python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --rois A:0,1,0.216667,1 B:0,1,0.131944,1
+
+Gökyüzü kırpma (ROI, 11 Aralık): kesim çizgileri SADECE etiketlerden: üst = min(en üst / 1,2, en üst - 40 px),
+alt = max(en alt * 1,2, en alt + 40 px), yanlar aynı mantık; kareyle sınırlı. ROI aday üretimini değiştirebildiği
+için adaylar ROI açıkken AYRI bir klasöre yeniden kaydedilir ve kayıp orada, bugünkü filtrelerle ölçülür.
 
 Konum filtresi (position, 11 Aralık): bütün gruplar için TEK bant ve TEK oran eşiği.
   - check: her c değeri için eşikler train levhalarından; c, levha olmayan adayları en çok atan değer
@@ -39,6 +47,7 @@ Konum filtresi (position, 11 Aralık): bütün gruplar için TEK bant ve TEK ora
   - final: seçilen c ile eşikler train + val'den; 6 sette kayıp 0 değilse JSON'a yazılmaz.
 """
 import argparse
+import copy
 import json
 import math
 import re
@@ -77,10 +86,14 @@ def all_sets():
 
 
 # ---------------------------------------------------------------- kayıt
-def cache(weather, blur, max_sessions=None):
+def cache(weather, blur, max_sessions=None, roi=None):
     """Bir setin bütün karelerinde adayları üretip kaydeder.
-    Satır biçimi: cand[i] = [grup, x1, y1, x2, y2] (int16), area[i] = bölge alanı (float32)."""
+    Satır biçimi: cand[i] = [grup, x1, y1, x2, y2] (int16), area[i] = bölge alanı (float32).
+    roi = [x_min, x_max, y_min, y_max] (karenin oranı) verilirse JSON'daki ROI yerine bu kullanılır."""
     cfg = load_config()
+    if roi is not None:
+        cfg = copy.deepcopy(cfg)
+        cfg["preprocess"]["roi"] = dict(zip(("x_min", "x_max", "y_min", "y_max"), roi), enabled=True)
     min_side = cfg["filters"]["min_side"]
     sessions = list(iter_sessions(RAW_DIR, [weather], blur))[:max_sessions]
     frames, start, cand, area = [], [0], [], []
@@ -106,7 +119,8 @@ def cache(weather, blur, max_sessions=None):
     out = CACHE_DIR / f"{set_name(weather, blur)}.npz"
     np.savez_compressed(out, frames=np.array(frames), start=np.array(start, np.int64),
                         cand=np.array(cand, np.int16).reshape(-1, 5),
-                        area=np.array(area, np.float32), min_side=min_side)
+                        area=np.array(area, np.float32), min_side=min_side,
+                        roi=json.dumps(cfg["preprocess"]["roi"], sort_keys=True))
     print(f"Kaydedildi: {out}  kare {len(frames)}  aday {len(cand)}", flush=True)
 
 
@@ -502,6 +516,101 @@ def write_filters_config(th):
     print(f"\nYazıldı: {CONFIG_FILE} (filters)")
 
 
+# ---------------------------------------------------------------- gökyüzü kırpma (ROI, 11 Aralık)
+def roi_key(r):
+    """ROI ayarının karşılaştırma için özü: kapalıysa None (eski kayıtlarda alan yok = kapalı)."""
+    if not r or not r.get("enabled", False):
+        return None
+    return tuple(round(float(r[k]), 6) for k in ("x_min", "x_max", "y_min", "y_max"))
+
+
+def roi_from_labels(set_keys, parts, margin, shift):
+    """Kesim çizgileri, seçilen parçalardaki sayılan etiketlerden (kısa kenar >= değerlendirme sınırı):
+    alt sınırlar min(değer / (1 + pay), değer - kayma), üst sınırlar max(değer * (1 + pay), değer + kayma),
+    dışa doğru yuvarlanmış ve kareyle sınırlı. Dönüş: piksel [x1, y1, x2, y2], etiket uçları, kare boyutu."""
+    pn = [PART_NO[p] for p in parts]
+    B = np.concatenate([g[counted(g, pn)][:, 3:7] for g in
+                        (np.load(CACHE_DIR / f"{k}_labels.npz")["gt"] for k in set_keys)]).astype(np.float64)
+    sizes = {frame_size(k) for k in set_keys}
+    if len(sizes) != 1:
+        raise SystemExit(f"Setlerin kare boyutları farklı: {sizes}")
+    w, h = sizes.pop()
+    ext = (B[:, 0].min(), B[:, 1].min(), B[:, 2].max(), B[:, 3].max())
+    lo = lambda v: max(0, int(min(math.floor(v / (1 + margin)), math.floor(v - shift))))
+    hi = lambda v, lim: min(lim, int(max(math.ceil(v * (1 + margin)), math.ceil(v + shift))))
+    return [lo(ext[0]), lo(ext[1]), hi(ext[2], w), hi(ext[3], h)], ext, (w, h), len(B)
+
+
+def roi_fractions(px, w, h):
+    """JSON'daki biçim (karenin oranı); preprocess.roi_bounds ile aynı pikseli verdiği kontrol edilir."""
+    fr = [round(px[0] / w, 6), round(px[2] / w, 6), round(px[1] / h, 6), round(px[3] / h, 6)]
+    back = [int(round(fr[0] * w)), int(round(fr[2] * h)), int(round(fr[1] * w)), int(round(fr[3] * h))]
+    assert back == px, (back, px)
+    return fr
+
+
+def run_roi(set_keys, stage, margin, shift):
+    sel = ["train"] if stage == "check" else ["train", "val"]
+    px, ext, (w, h), n = roi_from_labels(set_keys, sel, margin, shift)
+    print(f"\nROI {stage}: etiketler {'+'.join(sel)} (n={n}, 6 set), pay %{margin * 100:.0f}, kayma payı {shift:g} px")
+    print(f"  etiket uçları: x {ext[0]:.1f}-{ext[2]:.1f}, y {ext[1]:.1f}-{ext[3]:.1f}  (kare {w}x{h})")
+    kept = (px[2] - px[0]) * (px[3] - px[1]) / (w * h)
+    print(f"  kesim (piksel): x {px[0]}-{px[2]}, y {px[1]}-{px[3]}  -> işlenen alan karenin %{kept * 100:.1f}'i")
+    fr = roi_fractions(px, w, h)
+    print(f"  JSON biçimi (x_min x_max y_min y_max): {' '.join(f'{v:g}' for v in fr)}")
+    if stage == "check":
+        V = np.concatenate([g[counted(g, [PART_NO['val']])][:, 3:7] for g in
+                            (np.load(CACHE_DIR / f"{k}_labels.npz")["gt"] for k in set_keys)])
+        out = ((V[:, 0] < px[0]) | (V[:, 1] < px[1]) | (V[:, 2] > px[2]) | (V[:, 3] > px[3])).sum()
+        print(f"  val etiketlerinden kesimin dışına taşan: {out} / {len(V)}")
+    return fr
+
+
+def run_current(set_keys):
+    """Bugünkü JSON filtreleriyle (konum dahil) kayıttaki adayların puanı: bulunan / sayılan, karede aday."""
+    f0 = load_config()["filters"]
+    print(f"\nKAYIT: {CACHE_DIR}  (filtreler: bugünkü JSON; kayıp sütunu bu tablonun ilk satırına göre)")
+    step_table(set_keys, [("bugünkü JSON", f0)], ["train", "val"])
+
+
+def speed(set_key, step, rois):
+    """ROI seçeneklerinin detect() süresi: AYNI karelerde, AYNI programda (ortam hepsini eşit etkilesin).
+    "yok" = JSON'daki ayar (ROI kapalı). İçinde test levhası olan kareler kullanılmaz (etiket sadece bunu
+    ayırmak için okunur). Her karede seçenekler dönüşümlü sırayla çalışır (sıra etkisi olmasın)."""
+    base = load_config()
+    variants = [("yok", base)]
+    for spec in rois:
+        name, vals = spec.split(":")
+        c = copy.deepcopy(base)
+        c["preprocess"]["roi"] = dict(zip(("x_min", "x_max", "y_min", "y_max"), map(float, vals.split(","))), enabled=True)
+        variants.append((name, c))
+    d = np.load(CACHE_DIR / f"{set_key}.npz")
+    gt = np.load(CACHE_DIR / f"{set_key}_labels.npz")["gt"]
+    test_frames = set(gt[gt[:, 1] == 2][:, 0].astype(int).tolist())
+    idx = [i for i in range(0, len(d["frames"]), step) if i not in test_frames]
+    times = {n: [] for n, _ in variants}
+    ncand = {n: [] for n, _ in variants}
+    for j, i in enumerate(idx):
+        sess, stem = str(d["frames"][i]).split("/")
+        img = read_image(RAW_DIR / sess / "rgb" / f"{stem}.jpg", cv2.IMREAD_COLOR)
+        if j == 0:                                     # ısınma: ilk karede hepsi bir kez, ölçülmeden
+            for _, c in variants:
+                detect(img, c)
+        k = j % len(variants)
+        for name, c in variants[k:] + variants[:k]:
+            t0 = time.perf_counter()
+            boxes = detect(img, c)
+            times[name].append((time.perf_counter() - t0) * 1000)
+            ncand[name].append(len(boxes))
+    print(f"\nHIZ: {set_key}, {step} karede bir, {len(idx)} kare (test levhası olan kareler hariç), aynı programda")
+    ref = np.mean(times["yok"])
+    for name, _ in variants:
+        t = np.array(times[name])
+        print(f"  ROI {name:4s} ort {t.mean():6.1f}  medyan {np.median(t):6.1f}  p95 {np.percentile(t, 95):6.1f}  "
+              f"en kötü {t.max():6.1f} ms   ROI yok'a göre {100 * (t.mean() - ref) / ref:+5.1f}%   "
+              f"karede aday {np.mean(ncand[name]):6.1f}", flush=True)
+
+
 # ---------------------------------------------------------------- doğrulama
 def verify(set_keys, n_spread, n_crowded):
     """Kayıt üzerindeki hesap (bütün tabloların kaynağı) = gerçek karede detect() mı?
@@ -516,6 +625,8 @@ def verify(set_keys, n_spread, n_crowded):
         start, cand, area = d["start"], d["cand"], d["area"]
         if int(d["min_side"]) != f["min_side"]:
             raise SystemExit(f"Kayıt min_side {int(d['min_side'])} ile alınmış, JSON'da {f['min_side']}: kaydı yenileyin.")
+        if roi_key(json.loads(str(d["roi"])) if "roi" in d else None) != roi_key(cfg["preprocess"]["roi"]):
+            raise SystemExit(f"{key}: kayıttaki ROI JSON'dakiyle aynı değil: doğru kayıt klasörünü verin (--cache-dir).")
         keep = mask_fn(key, f, f["dedupe_iou"])(start, cand, area)
         counts = np.diff(start)
         top = list(np.argsort(counts)[-n_crowded:]) if n_crowded else []
@@ -545,9 +656,12 @@ def verify(set_keys, n_spread, n_crowded):
 
 
 def main(argv=None):
+    global CACHE_DIR                                   # --cache-dir ile değişir (bütün komutlar bunu kullanır)
     p = argparse.ArgumentParser(description="Aday filtreleri: kayıt, etiketler, puanlama, istatistik, filtreler")
     p.add_argument("--min-side", type=float, default=RULE["min_side"],
                    help="değerlendirme: sayılan levhanın en küçük kısa kenarı (eval_detection ile aynı)")
+    p.add_argument("--cache-dir", default=str(CACHE_DIR),
+                   help="aday kaydı klasörü (ör. ROI'li kayıt için ayrı klasör)")
     p.add_argument("--match-iou", type=float, default=RULE["match_iou"],
                    help="değerlendirme: eşleşme için IoU eşiği (eval_detection ile aynı)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -555,6 +669,8 @@ def main(argv=None):
     c.add_argument("--weather", required=True)
     c.add_argument("--blur", type=float, required=True)
     c.add_argument("--max-sessions", type=int, default=None, help="deneme için ilk N oturum")
+    c.add_argument("--roi", type=float, nargs=4, default=None, metavar=("X_MIN", "X_MAX", "Y_MIN", "Y_MAX"),
+                   help="JSON'daki yerine bu ROI ile kaydet (karenin oranı)")
     lb = sub.add_parser("labels", help="kayıttaki karelerin etiketlerini bir kez kaydet")
     lb.add_argument("--sets", nargs="+", default=None)
     s = sub.add_parser("score", help="kayıtlı adayları puanla (sadece kayıttaki min_side)")
@@ -581,14 +697,26 @@ def main(argv=None):
     po.add_argument("--write-config", action="store_true", help="final: kayıp 0 ise JSON'a yaz")
     op = sub.add_parser("options", help="kayıplı seçenekler tablosu (tekrar 0,95, min_side 24/28), sadece ölçüm")
     op.add_argument("--sets", nargs="+", default=None)
+    ro = sub.add_parser("roi", help="gökyüzü kırpma: kesim çizgileri etiketlerden (check: train + val kontrolü)")
+    ro.add_argument("--sets", nargs="+", default=None)
+    ro.add_argument("--stage", choices=["check", "final"], default="check")
+    ro.add_argument("--margin", type=float, default=0.20)
+    ro.add_argument("--shift", type=float, default=40, help="yokuş payı (piksel), konum filtresiyle aynı")
+    cu = sub.add_parser("current", help="bugünkü JSON filtreleriyle kayıttaki adayların puanı")
+    cu.add_argument("--sets", nargs="+", default=None)
+    sp = sub.add_parser("speed", help="ROI seçeneklerinin detect() süresi, aynı karelerde ve aynı programda")
+    sp.add_argument("--set", default="ClearNoon_b0")
+    sp.add_argument("--step", type=int, default=10)
+    sp.add_argument("--rois", nargs="+", default=[], help="AD:x_min,x_max,y_min,y_max (ör. A:0,1,0.216667,1)")
     vf = sub.add_parser("verify", help="kayıt üzerindeki hesap = gerçek karede detect() mı? (+ en kalabalık karelerde süre)")
     vf.add_argument("--sets", nargs="+", default=None)
     vf.add_argument("--spread", type=int, default=12, help="set başına aralıklı kare sayısı")
     vf.add_argument("--crowded", type=int, default=2, help="set başına en kalabalık kare sayısı")
     a = p.parse_args(argv)
     RULE["min_side"], RULE["match_iou"] = a.min_side, a.match_iou
+    CACHE_DIR = Path(a.cache_dir)
     if a.cmd == "cache":
-        cache(a.weather, a.blur, a.max_sessions)
+        cache(a.weather, a.blur, a.max_sessions, a.roi)
     elif a.cmd == "labels":
         for k in a.sets or all_sets():
             cache_labels(k)
@@ -612,6 +740,12 @@ def main(argv=None):
         run_position(a.sets or all_sets(), a.stage, a.cs, a.c, a.margin, a.write_config)
     elif a.cmd == "options":
         run_options(a.sets or all_sets())
+    elif a.cmd == "roi":
+        run_roi(a.sets or all_sets(), a.stage, a.margin, a.shift)
+    elif a.cmd == "current":
+        run_current(a.sets or all_sets())
+    elif a.cmd == "speed":
+        speed(a.set, a.step, a.rois)
     elif a.cmd == "verify":
         if not verify(a.sets or all_sets(), a.spread, a.crowded):
             sys.exit(1)
