@@ -4,11 +4,22 @@ Eğitim / deney scripti (machine_learning modülü)
 Ne yapar?
   1) dataset_index'ten seçilen levha kutularını okur, kırpımı 64x64'e getirir.
   2) Özellik çıkarır: src/feature_extraction/features.py -> extract_features
-     (hog: HOG 1764, hsv: HSV renk histogramı 32). Hat (integration/pipeline) da aynı
+     (hog: HOG 1764, hsv: HSV renk histogramı 32, shape: geometrik 7). Hat (integration/pipeline) da aynı
      fonksiyonu kullanır.
   3) Seçilen algoritmayı (svm / rf / knn) levha(key)-gruplu çapraz doğrulama ile
      train+val üzerinde dener. Aynı levha hem eğitimde hem doğrulamada olmaz.
   4) --final verilirse train+val ile eğitip TEST'te SADECE BİR KEZ ölçer.
+
+Kutu boyutu (kısa kenar, piksel):
+  --min-side varsayılanı 20: hat (train_model, pipeline) da 20 px altını kullanmıyor,
+  sonuçlar karşılaştırılabilsin diye. Her ölçümde "Boyut bazında" tablosu çıkar
+  (10-15, 15-20, 20-25, 25-30, 30-40, 40+ px).
+
+Küçük kutular için iki varyant (A3):
+  (a) sadece >=20 px ile eğit, küçükleri de ölç (VAL'da):
+      --min-side 20 --eval-min-side 10
+  (b) >=10 px ile eğit ve ölç:
+      --min-side 10
 
 Kullanım (proje kök klasöründen):
   .venv\\Scripts\\python.exe -m src.machine_learning.train_experiment --algo svm --features hog
@@ -29,6 +40,12 @@ from src.machine_learning.dataset_index import (RAW_DIR, SPLIT_FILE, build_index
                                                 load_crop, load_split, select)
 
 RESULTS_DIR = Path("experiments/results")
+DEFAULT_MIN_SIDE = 20
+
+# Kısa kenara göre boyut grupları (alt sınır dahil, üst sınır hariç)
+SIZE_BINS = [(0, 10, "<10 px"), (10, 15, "10-15 px"), (15, 20, "15-20 px"),
+             (20, 25, "20-25 px"), (25, 30, "25-30 px"), (30, 40, "30-40 px"),
+             (40, 10 ** 6, "40+ px")]
 
 
 def build_xy(rows, names, raw_dir):
@@ -84,14 +101,42 @@ def per_condition(used, y_true, y_pred):
     return out
 
 
+def per_size(used, y_true, y_pred):
+    """Kutunun kısa kenarına (piksel) göre ayrı doğruluk tablosu.
+
+    '<10 px' satırı boşsa basılmaz. Küçük gruplarda (kutu sayısı az) sonuç
+    güvenilmez; kutu sütununa bak.
+    """
+    from sklearn.metrics import accuracy_score, f1_score
+    sides = np.array([min(r["x2"] - r["x1"], r["y2"] - r["y1"]) for r in used])
+    print(f"{'boyut (kısa kenar)':28s}{'kutu':>7s}{'doğruluk':>10s}{'makro-F1':>10s}")
+    out = {}
+    for lo, hi, name in SIZE_BINS:
+        idx = np.where((sides >= lo) & (sides < hi))[0]
+        if len(idx) == 0:
+            if lo != 0:
+                print(f"{name:28s}{0:7d}{'-':>10s}{'-':>10s}")
+            continue
+        acc = accuracy_score(y_true[idx], y_pred[idx])
+        f1 = f1_score(y_true[idx], y_pred[idx], average="macro")
+        print(f"{name:28s}{len(idx):7d}{acc:10.3f}{f1:10.3f}")
+        out[name] = {"n": int(len(idx)), "acc": acc, "macro_f1": f1}
+    return out
+
+
+def is_cross(args):
+    return bool(args.eval_weather) or args.eval_blur is not None or args.eval_min_side is not None
+
+
 def tag_of(args):
     w = "tum" if not args.weather else "-".join(args.weather)
     b = "hepsi" if args.blur is None else f"b{args.blur:g}"
-    t = f"{args.algo}_{'-'.join(args.features)}_{w}_{b}"
-    if args.eval_weather or args.eval_blur is not None:
+    t = f"{args.algo}_{'-'.join(args.features)}_{w}_{b}_ms{args.min_side}"
+    if is_cross(args):
         ew = "tum" if not args.eval_weather else "-".join(args.eval_weather)
         eb = "hepsi" if args.eval_blur is None else f"b{args.eval_blur:g}"
-        t += f"_val-{ew}_{eb}"
+        ems = args.min_side if args.eval_min_side is None else args.eval_min_side
+        t += f"_val-{ew}_{eb}_ms{ems}"
     return t
 
 
@@ -106,11 +151,15 @@ def main(argv=None):
                    help="Koşullar arası mod: VAL parçasında bu hava koşulunda ölç")
     p.add_argument("--eval-blur", type=float, default=None,
                    help="Koşullar arası mod: VAL parçasında bu blur değerinde ölç")
+    p.add_argument("--eval-min-side", type=int, default=None,
+                   help="Koşullar arası mod: VAL'da bu boyuttan büyük kutuları ölç "
+                        "(varsayılan: --min-side). Örn. 20 ile eğit, 10 ile ölç")
     p.add_argument("--test-weather", nargs="+", default=None,
                    help="--final'da test için hava (varsayılan: --weather ile aynı)")
     p.add_argument("--test-blur", type=float, default=None,
                    help="--final'da test için blur (varsayılan: --blur ile aynı)")
-    p.add_argument("--min-side", type=int, default=None, help="çok küçük kutuları ele (piksel)")
+    p.add_argument("--min-side", type=int, default=DEFAULT_MIN_SIDE,
+                   help=f"kısa kenarı bundan küçük kutuları ele (piksel, varsayılan {DEFAULT_MIN_SIDE})")
     p.add_argument("--folds", type=int, default=5)
     p.add_argument("--final", action="store_true", help="train+val ile eğit, TEST'te bir kez ölç")
     p.add_argument("--raw", default=str(RAW_DIR))
@@ -119,14 +168,17 @@ def main(argv=None):
 
     rows = build_index(args.raw)
     split = load_split(args.split_file)
-    result = {"algo": args.algo, "features": args.features, "weather": args.weather, "blur": args.blur}
+    result = {"algo": args.algo, "features": args.features, "weather": args.weather,
+              "blur": args.blur, "min_side": args.min_side}
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
     # ---------------- Koşullar arası mod (TEST'e dokunmaz) ----------------
-    if args.eval_weather or args.eval_blur is not None:
+    if is_cross(args):
+        ev_ms = args.min_side if args.eval_min_side is None else args.eval_min_side
         tr_rows = select(rows, split, "train", args.weather, args.blur, args.min_side)
-        ev_rows = select(rows, split, "val", args.eval_weather, args.eval_blur, args.min_side)
-        print(f"Eğitim (train) kutu: {len(tr_rows)}   Ölçüm (val) kutu: {len(ev_rows)}")
+        ev_rows = select(rows, split, "val", args.eval_weather, args.eval_blur, ev_ms)
+        print(f"Eğitim (train, >= {args.min_side} px) kutu: {len(tr_rows)}   "
+              f"Ölçüm (val, >= {ev_ms} px) kutu: {len(ev_rows)}")
         if not tr_rows or not ev_rows:
             raise SystemExit("Seçime uyan kutu yok (filtreleri kontrol et).")
         print("Özellikler çıkarılıyor...")
@@ -138,8 +190,12 @@ def main(argv=None):
         acc, f1 = report(ye, pred)
         print(f"Doğruluk: {acc:.3f}   Makro-F1: {f1:.3f}")
         result.update({"mode": "cross", "eval_weather": args.eval_weather,
-                       "eval_blur": args.eval_blur, "val_acc": acc, "val_macro_f1": f1})
+                       "eval_blur": args.eval_blur, "eval_min_side": ev_ms,
+                       "val_acc": acc, "val_macro_f1": f1})
+        print("\n--- Koşul bazında ---")
         result["by_condition"] = per_condition(used, ye, pred)
+        print("\n--- Boyut bazında ---")
+        result["by_size"] = per_size(used, ye, pred)
         out = RESULTS_DIR / f"{tag_of(args)}.json"
         out.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
         print(f"Sonuç yazıldı: {out}")
@@ -148,7 +204,7 @@ def main(argv=None):
     # ---------------- Levha-gruplu çapraz doğrulama ----------------
     dev_rows = (select(rows, split, "train", args.weather, args.blur, args.min_side)
                 + select(rows, split, "val", args.weather, args.blur, args.min_side))
-    print(f"Geliştirme (train+val) kutu sayısı: {len(dev_rows)}")
+    print(f"Geliştirme (train+val, >= {args.min_side} px) kutu sayısı: {len(dev_rows)}")
     if not dev_rows:
         raise SystemExit("Seçime uyan kutu yok (filtreleri kontrol et).")
 
@@ -169,6 +225,8 @@ def main(argv=None):
     print("\n--- Koşul bazında ---")
     result.update({"mode": "cv", "cv_acc": acc, "cv_macro_f1": f1,
                    "by_condition": per_condition(used, y, oof)})
+    print("\n--- Boyut bazında ---")
+    result["by_size"] = per_size(used, y, oof)
 
     # ---------------- Test (sadece --final ile, en son) ----------------
     if args.final:
@@ -184,6 +242,8 @@ def main(argv=None):
         print("\n--- Test, koşul bazında ---")
         result.update({"test_weather": tw, "test_blur": tb, "test_acc": tacc,
                        "test_macro_f1": tf1, "test_by_condition": per_condition(tused, yt, pt)})
+        print("\n--- Test, boyut bazında ---")
+        result["test_by_size"] = per_size(tused, yt, pt)
 
     out = RESULTS_DIR / f"{tag_of(args)}.json"
     out.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
