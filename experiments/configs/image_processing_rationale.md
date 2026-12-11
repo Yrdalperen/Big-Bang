@@ -52,6 +52,7 @@ IoU ≥ 0,5 veriyorsa levha "bulunabilir" sayılır.
 | `color_masks.blue.grouping` | Mavi parçaların gruplanması: `alpha` = birleşme payı (iki parça arasındaki boşluk, büyük olanın yüksekliğinin `alpha` katından küçükse birleşir), `min_part_area` = gruplamaya alınacak en küçük parçanın kutu alanı (piksel). Mavi tablolarındaki gerçekçi ölçüm bu değerlerle yapıldı. |
 | `preprocess.clahe` | V kanalında bölgesel kontrast eşitleme. **Kapalı; değerler ölçülmedi** (OpenCV'de yaygın başlangıç değerleri). Açılırsa bütün eşikler yeniden ölçülmeli. |
 | `preprocess.roi` | İlgi bölgesi (gökyüzü kırpma): karenin sadece bu oranlar (0–1) arasındaki kısmı işlenir, kutular sonra tam karenin koordinatına taşınır. **Açık:** üstten `y_min` = 0,216667 (1280×720 karede 156 satır) kesilir; yanlar ve alt kırpılmaz (bkz. "Gökyüzü kırpma"). `enabled: false` kırpmayı kapatır. |
+| `parallel` | `true` ise aday üreten beş iş (kırmızı, mavi, kenar, MSER, gri) iş parçacıklarıyla aynı anda çalışır; sonuçlar her zaman aynı sırayla birleşir, adaylar seri çalışmayla birebir aynıdır. `false` = seri (bkz. "Paralel aday üretimi"). |
 | `filters.min_side` | Kısa kenarı bu değerden (piksel) küçük adaylar atılır. Değerlendirme kuralıyla aynı tutuldu (bkz. "Aday filtreleri" bölümü). |
 | `filters.border_tol` | Kare kenarına bu kadar piksel yakın kutular "kenara değen" sayılır ve en-boy filtresinden muaftır. |
 | `filters.max_long` | Renk grubu başına: uzun kenarı bu değerden (piksel) büyük adaylar atılır. |
@@ -515,6 +516,50 @@ bandının üstünde; uçtan uca test gerçek JSON'la (konum + ROI açık) yapı
 
 **Bilinen durum:** Kırpma adayları değiştirdiği için `make_negatives` yeniden üretilmelidir.
 
+### Paralel aday üretimi (11 Aralık)
+
+**Süre nereye gidiyor?** `parts` komutu, Kaan'ın bilgisayarı (28 mantıksal çekirdek), ClearNoon b0,
+10 karede bir, 422 kare (test levhası olan kareler hariç), konum + ROI açık:
+
+| Parça | Ortalama (OpenCV varsayılan iş parçacığı) |
+|---|---|
+| MSER | **44,7 ms** (~%64) |
+| Kenar | 7,2 ms |
+| Kırmızı | 5,2 ms |
+| Gri | 4,1 ms |
+| Mavi | 3,8 ms |
+| Filtreler | 3,8 ms |
+| Hazırlama (renk dönüşümü, kırpma) | 1,1 ms |
+
+Beş aday işi birbirinin sonucunu kullanmaz; aynı anda çalışabilir. Paralel süre en uzun işten (MSER)
+kısa olamaz. OpenCV işlemleri çalışırken Python kilidini (GIL) bırakır, bu yüzden iş parçacıkları
+gerçekten aynı anda çalışır.
+
+**Uygulama.** `generate_candidates()` işleri bir iş parçacığı havuzunda çalıştırır (havuz programda bir kez
+kurulur). Sonuçlar gönderildiği sırayla (kırmızı, mavi, kenar, MSER, gri) toplanır: tekrar filtresi sıraya
+bağlı olduğu için bu şart. Her iş parçacığının kendi MSER nesnesi var; `detect()` iki iş parçacığından aynı
+anda çağrılırsa da güvenli.
+
+**Sonuç** (Kaan'ın bilgisayarı, `speed --parallel-ab`: aynı 422 karede, aynı programda, dönüşümlü):
+
+| | Ortalama | p95 | En kötü |
+|---|---|---|---|
+| Seri | 51,6 ms | 67,4 ms | 79,3 ms |
+| Paralel | **40,3 ms (−%21,9)** | 53,3 ms | 60,1 ms |
+
+Adaylar birebir aynı: `parts` denemesinde 422/422 kare; `verify` (paralel açık) 84/84, Linux ve Windows.
+
+**OpenCV iş parçacığı sayısı (bilgi, uygulanmadı).** Aynı ölçümde OpenCV'nin kendi iş parçacığı sayısı 1'e
+düşürülünce parçalar daha hızlı çıktı (seri 70,1 → 53,8 ms; MSER 44,7 → 33,9 ms). İki ayar sırayla
+ölçüldüğü için karşılaştırma tam adil değil; ayrıca `cv2.setNumThreads` bütün programı (özellik çıkarma
+dahil) etkiler. Bu yüzden `detect()`'e konmadı; hattı yöneten tarafta (pipeline) denenmesi önerildi.
+
+**Bilinen durum:**
+- Canlıda CARLA da aynı bilgisayarda çalışıyor; iş parçacıkları işlemciyi onunla paylaşır. İşlemci
+  yarışı görülürse `parallel: false`.
+- CLAHE nesnesi (`preprocess.py`) hâlâ paylaşılıyor; CLAHE kapalı ve hazırlama ana iş parçacığında
+  yapıldığı için şimdilik sorun değil. CLAHE açılır ve `detect()` aynı anda çağrılırsa ele alınmalı.
+
 ## 8. Hava koşullarında karşılaştırma
 
 Tartışmalı seçenekler 6 sette ölçüldü. Her sette **aynı ayar levhaları** (train + val) kullanıldı;
@@ -606,6 +651,8 @@ python experiments/scripts/measure_filters.py roi --stage final
 python -u experiments/scripts/measure_filters.py --cache-dir <klasör> cache --weather <W> --blur <B> --roi 0 1 0.216667 1
 python experiments/scripts/measure_filters.py --cache-dir <klasör> current
 python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --rois A:0,1,0.216667,1 B:0,1,0.131944,1
+python experiments/scripts/measure_filters.py parts --set ClearNoon_b0 --step 10
+python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --parallel-ab
 python experiments/scripts/measure_filters.py verify
 ```
 Yokuş benzetimleri ve görünüm görünüm karşılaştırma ayrı analiz betikleriyle yapıldı (repoda değil).

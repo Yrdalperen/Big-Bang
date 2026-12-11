@@ -8,6 +8,7 @@ Amaç, kodun doğru çalıştığını kontrol etmek; başarı ölçmek değil.
 import copy
 import unittest
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -409,6 +410,45 @@ class TestRoiConfig(unittest.TestCase):
     def test_roi_off_processes_whole_frame(self):
         cfg = cfg_synthetic()
         self.assertEqual(roi_bounds((720, 1280), cfg["preprocess"]["roi"]), (0, 0, 1280, 720))
+
+
+class TestParallel(unittest.TestCase):
+    """Aday üretiminin iş parçacıklarıyla aynı anda çalışması: sonuç seri çalışmayla birebir aynı mı?"""
+
+    @staticmethod
+    def scene(shift=0):
+        # Her gruptan aday çıksın: kırmızı sekizgen, mavi kare, beyaz "30" levhası
+        img = canvas()
+        cv2.fillPoly(img, [octagon(70 + shift, 120, 30)], RED)
+        cv2.rectangle(img, (130, 90), (180, 140), BLUE, -1)
+        cv2.rectangle(img, (220, 60), (280, 180), WHITE, -1)
+        cv2.rectangle(img, (220, 60), (280, 180), (20, 20, 20), 2)
+        cv2.putText(img, "30", (226, 135), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (20, 20, 20), 3)
+        return img
+
+    def cfg(self, parallel):
+        cfg = cfg_synthetic()
+        cfg["parallel"] = parallel
+        return cfg
+
+    def test_config_has_parallel_key(self):
+        self.assertIsInstance(load_config()["parallel"], bool)
+
+    def test_parallel_same_as_serial(self):
+        img = self.scene()
+        seri, paralel = generate_candidates(img, self.cfg(False)), generate_candidates(img, self.cfg(True))
+        self.assertEqual(seri, paralel)                               # kutular, alanlar ve SIRALARI aynı
+        self.assertTrue(all(seri[g]["boxes"] for g in GROUPS))        # her gruptan aday var (boş karşılaştırma değil)
+        self.assertEqual(detect(img, self.cfg(False)), detect(img, self.cfg(True)))
+
+    def test_concurrent_detect_calls(self):
+        # detect() iki iş parçacığından aynı anda çağrılınca da her kare kendi doğru sonucunu almalı
+        imgs = [self.scene(shift) for shift in (0, 5, 10, 15)] * 5
+        cfg = self.cfg(True)
+        expected = [detect(img, self.cfg(False)) for img in imgs]
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            got = list(ex.map(lambda im: detect(im, cfg), imgs))
+        self.assertEqual(got, expected)
 
 
 if __name__ == "__main__":

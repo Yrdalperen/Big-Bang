@@ -36,6 +36,8 @@ Kullanım (repo kökünden):
   python -u experiments/scripts/measure_filters.py --cache-dir <klasör> cache --weather <W> --blur <B> --roi <x_min> <x_max> <y_min> <y_max>
   python experiments/scripts/measure_filters.py --cache-dir <klasör> current
   python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --rois A:0,1,0.216667,1 B:0,1,0.131944,1
+  python experiments/scripts/measure_filters.py parts --set ClearNoon_b0 --step 10
+  python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --parallel-ab
 
 Gökyüzü kırpma (ROI, 11 Aralık): kesim çizgileri SADECE etiketlerden: üst = min(en üst / 1,2, en üst - 40 px),
 alt = max(en alt * 1,2, en alt + 40 px), yanlar aynı mantık; kareyle sınırlı. ROI aday üretimini değiştirebildiği
@@ -50,9 +52,11 @@ import argparse
 import copy
 import json
 import math
+import os
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -63,6 +67,9 @@ from src.evaluation.detection_metrics import match_boxes                 # noqa:
 from src.evaluation.eval_detection import iter_sessions                  # noqa: E402
 from src.feature_extraction.preprocess import read_image                 # noqa: E402
 from src.image_processing.config import CONFIG_FILE, load_config         # noqa: E402
+from src.image_processing.masks import (blue_candidates, edge_candidates,  # noqa: E402
+                                        gray_candidates, mser_candidates, red_candidates)
+from src.image_processing.preprocess import prepare, shift_boxes                # noqa: E402
 from src.image_processing.detect import (GROUPS, apply_filters, box_props,  # noqa: E402
                                          candidate_mask, dedupe_frame, detect,
                                          filter_min_side, generate_candidates, iou_matrix,
@@ -573,12 +580,19 @@ def run_current(set_keys):
     step_table(set_keys, [("bugünkü JSON", f0)], ["train", "val"])
 
 
-def speed(set_key, step, rois):
-    """ROI seçeneklerinin detect() süresi: AYNI karelerde, AYNI programda (ortam hepsini eşit etkilesin).
-    "yok" = JSON'daki ayar (ROI kapalı). İçinde test levhası olan kareler kullanılmaz (etiket sadece bunu
-    ayırmak için okunur). Her karede seçenekler dönüşümlü sırayla çalışır (sıra etkisi olmasın)."""
+def speed(set_key, step, rois, parallel_ab=False):
+    """Seçeneklerin detect() süresi: AYNI karelerde, AYNI programda (ortam hepsini eşit etkilesin).
+    rois: ROI seçenekleri ("yok" = ROI kapalı). parallel_ab: aday üretimi seri / paralel (geri kalan JSON).
+    İçinde test levhası olan kareler kullanılmaz (etiket sadece bunu ayırmak için okunur). Her karede
+    seçenekler dönüşümlü sırayla çalışır (sıra etkisi olmasın)."""
     base = load_config()
-    variants = [("yok", base)]
+    if parallel_ab:
+        variants = [("seri", dict(base, parallel=False)), ("paralel", dict(base, parallel=True))]
+        rois = []
+    else:
+        no_roi = copy.deepcopy(base)
+        no_roi["preprocess"]["roi"]["enabled"] = False
+        variants = [("yok", no_roi)]
     for spec in rois:
         name, vals = spec.split(":")
         c = copy.deepcopy(base)
@@ -603,12 +617,87 @@ def speed(set_key, step, rois):
             times[name].append((time.perf_counter() - t0) * 1000)
             ncand[name].append(len(boxes))
     print(f"\nHIZ: {set_key}, {step} karede bir, {len(idx)} kare (test levhası olan kareler hariç), aynı programda")
-    ref = np.mean(times["yok"])
+    ref = np.mean(times[variants[0][0]])
     for name, _ in variants:
         t = np.array(times[name])
-        print(f"  ROI {name:4s} ort {t.mean():6.1f}  medyan {np.median(t):6.1f}  p95 {np.percentile(t, 95):6.1f}  "
-              f"en kötü {t.max():6.1f} ms   ROI yok'a göre {100 * (t.mean() - ref) / ref:+5.1f}%   "
+        print(f"  {name:8s} ort {t.mean():6.1f}  medyan {np.median(t):6.1f}  p95 {np.percentile(t, 95):6.1f}  "
+              f"en kötü {t.max():6.1f} ms   ilk satıra göre {100 * (t.mean() - ref) / ref:+5.1f}%   "
               f"karede aday {np.mean(ncand[name]):6.1f}", flush=True)
+
+
+def part_times(set_key, step):
+    """detect() içindeki parçaların süresi (JSON'daki ayarlarla) ve aday üretiminin iş parçacıklarıyla
+    aynı anda çalıştırılması (deneme; detect.py değişmez). Aynı karelerde, aynı programda; seri ve paralel
+    her karede dönüşümlü. OpenCV'nin kendi iş parçacığı sayısı hem varsayılanla hem 1 ile denenir.
+    İçinde test levhası olan kareler kullanılmaz."""
+    cfg = load_config()
+    c = cfg["hiz_30_candidates"]
+    jobs = {
+        "kırmızı": lambda p: red_candidates(p["hsv"], cfg),
+        "mavi": lambda p: blue_candidates(p["hsv"], cfg),
+        "kenar": lambda p: edge_candidates(p["gray"], c["edge"]),
+        "MSER": lambda p: mser_candidates(p["gray"], c["mser"]),
+        "gri": lambda p: gray_candidates(p["hsv"], c["gray_mask"]),
+    }
+    d = np.load(CACHE_DIR / f"{set_key}.npz")
+    gt = np.load(CACHE_DIR / f"{set_key}_labels.npz")["gt"]
+    test_frames = set(gt[gt[:, 1] == 2][:, 0].astype(int).tolist())
+    idx = [i for i in range(0, len(d["frames"]), step) if i not in test_frames]
+    imgs = []
+    for i in idx:
+        sess, stem = str(d["frames"][i]).split("/")
+        imgs.append(read_image(RAW_DIR / sess / "rgb" / f"{stem}.jpg", cv2.IMREAD_COLOR))
+    default_threads = cv2.getNumThreads()
+    pool = ThreadPoolExecutor(max_workers=len(jobs))
+    print(f"\nPARÇALAR: {set_key}, {step} karede bir, {len(imgs)} kare (test levhası olan kareler hariç); "
+          f"OpenCV iş parçacığı varsayılanı {default_threads}, işlemci {os.cpu_count()}")
+    for n_cv in (default_threads, 1):
+        cv2.setNumThreads(n_cv)
+        T = {k: [] for k in ["hazırlama", *jobs, "filtreler", "üretim seri", "üretim paralel", "en uzun parça"]}
+        same = 0
+        for j, img in enumerate(imgs):
+            p = prepare(img, cfg)
+            for _ in range(2 if j == 0 else 1):             # ilk karede bir kez ısınma
+                order = ["seri", "paralel"] if j % 2 == 0 else ["paralel", "seri"]
+                res = {}
+                for mode in order:
+                    t0 = time.perf_counter()
+                    if mode == "seri":
+                        out, part_t = {}, {}
+                        for k, f in jobs.items():
+                            t1 = time.perf_counter()
+                            out[k] = f(p)
+                            part_t[k] = (time.perf_counter() - t1) * 1000
+                    else:
+                        futs = {k: pool.submit(f, p) for k, f in jobs.items()}
+                        out = {k: fu.result() for k, fu in futs.items()}
+                    res[mode] = ((time.perf_counter() - t0) * 1000, out)
+            t0 = time.perf_counter()
+            prepare(img, cfg)
+            t_prep = (time.perf_counter() - t0) * 1000
+            out = res["seri"][1]
+            same += all(res["seri"][1][k] == res["paralel"][1][k] for k in jobs)
+            groups = {"red": out["kırmızı"], "blue": out["mavi"],
+                      "hiz_30": (out["kenar"][0] + out["MSER"][0] + out["gri"][0], out["kenar"][1] + out["MSER"][1] + out["gri"][1])}
+            groups = {n: {"boxes": shift_boxes(b, p["offset"]), "areas": list(a)} for n, (b, a) in groups.items()}
+            t0 = time.perf_counter()
+            apply_filters(groups, cfg, img.shape)
+            T["filtreler"].append((time.perf_counter() - t0) * 1000)
+            T["hazırlama"].append(t_prep)
+            for k in jobs:
+                T[k].append(part_t[k])
+            T["üretim seri"].append(res["seri"][0])
+            T["üretim paralel"].append(res["paralel"][0])
+            T["en uzun parça"].append(max(part_t.values()))
+        print(f"\n  OpenCV iş parçacığı = {n_cv}   (seri ve paralel sonuç aynı: {same}/{len(imgs)} kare)")
+        for k, v in T.items():
+            v = np.array(v)
+            print(f"    {k:15s} ort {v.mean():6.1f} ms   medyan {np.median(v):6.1f}   p95 {np.percentile(v, 95):6.1f}")
+        hz, f, sr, pr = (np.mean(T[k]) for k in ("hazırlama", "filtreler", "üretim seri", "üretim paralel"))
+        print(f"    -> detect tahmini (hazırlama + üretim + filtreler): seri {hz + sr + f:6.1f} ms, paralel {hz + pr + f:6.1f} ms "
+              f"({100 * (pr - sr) / (hz + sr + f):+.1f}%)")
+    cv2.setNumThreads(default_threads)
+    pool.shutdown()
 
 
 # ---------------------------------------------------------------- doğrulama
@@ -708,6 +797,10 @@ def main(argv=None):
     sp.add_argument("--set", default="ClearNoon_b0")
     sp.add_argument("--step", type=int, default=10)
     sp.add_argument("--rois", nargs="+", default=[], help="AD:x_min,x_max,y_min,y_max (ör. A:0,1,0.216667,1)")
+    sp.add_argument("--parallel-ab", action="store_true", help="aday üretimi seri / paralel karşılaştırması")
+    pa = sub.add_parser("parts", help="detect() parçalarının süresi + iş parçacıklarıyla aday üretimi denemesi")
+    pa.add_argument("--set", default="ClearNoon_b0")
+    pa.add_argument("--step", type=int, default=10)
     vf = sub.add_parser("verify", help="kayıt üzerindeki hesap = gerçek karede detect() mı? (+ en kalabalık karelerde süre)")
     vf.add_argument("--sets", nargs="+", default=None)
     vf.add_argument("--spread", type=int, default=12, help="set başına aralıklı kare sayısı")
@@ -745,7 +838,9 @@ def main(argv=None):
     elif a.cmd == "current":
         run_current(a.sets or all_sets())
     elif a.cmd == "speed":
-        speed(a.set, a.step, a.rois)
+        speed(a.set, a.step, a.rois, a.parallel_ab)
+    elif a.cmd == "parts":
+        part_times(a.set, a.step)
     elif a.cmd == "verify":
         if not verify(a.sets or all_sets(), a.spread, a.crowded):
             sys.exit(1)

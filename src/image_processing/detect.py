@@ -6,6 +6,8 @@ Değerlendirme ve hat betikleri bu fonksiyonu `src.image_processing.detect:detec
 Adımlar:
   1) Kare hazırlama: kanal düzeltme, ROI, BGR -> HSV ve gri        [ayar: preprocess]
   2) Adaylar: kırmızı, mavi, 30 (kenar + MSER + gri maske)          [ayar: color_masks, hiz_30_candidates]
+     parallel: true ise bu beş iş iş parçacıklarıyla aynı anda çalışır; sonuçlar her zaman aynı sırayla
+     (kırmızı, mavi, kenar, MSER, gri) birleştirilir, yani adaylar seri çalışmayla birebir aynıdır.
   3) Kutular tam karenin koordinatlarına taşınır (ROI kapalıyken etkisiz)
   4) Filtreler, her renk grubu için ayrı eşikle                     [ayar: filters]
      a) min_side:   kısa kenarı bu değerden küçük adaylar atılır
@@ -29,27 +31,57 @@ Bütün sayılar experiments/configs/image_processing.json dosyasından gelir. E
 seçildiği: experiments/configs/image_processing_rationale.md ("Aday filtreleri"),
 experiments/scripts/measure_filters.py (aynı fonksiyonları kullanır).
 """
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 
 from src.image_processing.config import load_config
-from src.image_processing.masks import blue_candidates, hiz30_candidates, red_candidates
+from src.image_processing.masks import blue_candidates, hiz30_jobs, red_candidates
 from src.image_processing.preprocess import prepare, shift_boxes
 
 GROUPS = ("red", "blue", "hiz_30")
+
+
+_pool = None
+_pool_lock = threading.Lock()
+
+
+def _get_pool(n_workers):
+    """Aday üretimi için iş parçacığı havuzu: programda bir kez kurulur, her karede yeniden kurulmaz."""
+    global _pool
+    with _pool_lock:
+        if _pool is None:
+            _pool = ThreadPoolExecutor(max_workers=n_workers, thread_name_prefix="detect")
+    return _pool
+
+
+def candidate_jobs(p, cfg):
+    """Aday üreten işler, birleştirme sırasıyla: [(grup, iş), ...]. Her iş (kutular, alanlar) döndürür."""
+    jobs = [("red", lambda: red_candidates(p["hsv"], cfg)),
+            ("blue", lambda: blue_candidates(p["hsv"], cfg))]
+    return jobs + [("hiz_30", job) for job in hiz30_jobs(p["gray"], p["hsv"], cfg)]
 
 
 def generate_candidates(img_bgr, cfg=None):
     """Filtresiz adaylar, renk grubuna göre ayrı:
     {"red": {"boxes": [...], "areas": [...]}, "blue": {...}, "hiz_30": {...}}.
     Gruplar ayrı tutulur, çünkü filtre eşikleri her grup için ayrı.
-    areas[i] = i. adayın bölge alanı (piksel); doluluk = alan / kutu alanı."""
+    areas[i] = i. adayın bölge alanı (piksel); doluluk = alan / kutu alanı.
+    parallel: true ise işler aynı anda çalışır; sonuç seri çalışmayla birebir aynıdır."""
     cfg = cfg or load_config()
     p = prepare(img_bgr, cfg)
-    groups = {
-        "red": red_candidates(p["hsv"], cfg),
-        "blue": blue_candidates(p["hsv"], cfg),
-        "hiz_30": hiz30_candidates(p["gray"], p["hsv"], cfg),
-    }
+    jobs = candidate_jobs(p, cfg)
+    if cfg.get("parallel", False) and len(jobs) > 1:
+        pool = _get_pool(len(jobs))
+        futures = [(name, pool.submit(job)) for name, job in jobs]
+        results = [(name, f.result()) for name, f in futures]       # gönderildiği sırayla toplanır
+    else:
+        results = [(name, job()) for name, job in jobs]
+    groups = {name: ([], []) for name in GROUPS}
+    for name, (boxes, areas) in results:
+        groups[name][0].extend(boxes)
+        groups[name][1].extend(areas)
     return {name: {"boxes": shift_boxes(boxes, p["offset"]), "areas": list(areas)}
             for name, (boxes, areas) in groups.items()}
 

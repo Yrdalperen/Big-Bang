@@ -62,6 +62,7 @@
       "v_min": 100
     }
   },
+  "parallel": true,
   "filters": {
     "min_side": 20,
     "border_tol": 0,

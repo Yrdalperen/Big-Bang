@@ -12,7 +12,7 @@ Kutu biçimi her yerde [x1, y1, x2, y2] (etiketlerle ve değerlendirme betiğiyl
 Aday fonksiyonları (boxes, areas) döndürür: areas[i] = i. adayın bölge alanı (piksel), yani kutunun
 içinde gerçekten adaya ait olan kısım. Doluluk filtresi için: doluluk = alan / kutu alanı.
 """
-from functools import lru_cache
+import threading
 
 import cv2
 import numpy as np
@@ -124,10 +124,20 @@ def edge_candidates(gray, edge_cfg):
     return boxes, [float(cv2.contourArea(c)) for c in contours]
 
 
-@lru_cache(maxsize=8)
+_local = threading.local()
+
+
 def _mser(delta, min_area, max_area):
-    # MSER nesnesi bir kez oluşturulur, her karede yeniden kurulmaz
-    return cv2.MSER_create(delta=delta, min_area=min_area, max_area=max_area)
+    """MSER nesnesi her iş parçacığında, ayar başına bir kez oluşturulur (her karede yeniden kurulmaz).
+    Her iş parçacığının kendi nesnesi var: OpenCV aynı nesnenin aynı anda iki yerden kullanılmasını
+    garanti etmez (ör. detect() iki iş parçacığından aynı anda çağrılırsa)."""
+    cache = getattr(_local, "mser", None)
+    if cache is None:
+        cache = _local.mser = {}
+    key = (delta, min_area, max_area)
+    if key not in cache:
+        cache[key] = cv2.MSER_create(delta=delta, min_area=min_area, max_area=max_area)
+    return cache[key]
 
 
 def mser_candidates(gray, mser_cfg):
@@ -144,18 +154,25 @@ def gray_candidates(hsv, gray_cfg):
     return component_boxes(mask)
 
 
-def hiz30_candidates(gray, hsv, cfg):
-    """30 levhası adayları: ayardaki yöntemlerin (kenar, MSER, gri maske) birleşimi."""
+def hiz30_jobs(gray, hsv, cfg):
+    """30 levhası adaylarını üreten işler, birleştirme sırasıyla (kenar, MSER, gri maske; ayarda açık olanlar).
+    Her iş argümansız çağrılır ve (kutular, alanlar) döndürür. detect() bunları aynı anda da çalıştırabilir."""
     c = cfg["hiz_30_candidates"]
-    boxes, areas = [], []
-    parts = []
+    jobs = []
     if "edge" in c["methods"]:
-        parts.append(edge_candidates(gray, c["edge"]))
+        jobs.append(lambda: edge_candidates(gray, c["edge"]))
     if "mser" in c["methods"]:
-        parts.append(mser_candidates(gray, c["mser"]))
+        jobs.append(lambda: mser_candidates(gray, c["mser"]))
     if "gray_mask" in c["methods"]:
-        parts.append(gray_candidates(hsv, c["gray_mask"]))
-    for b, a in parts:
+        jobs.append(lambda: gray_candidates(hsv, c["gray_mask"]))
+    return jobs
+
+
+def hiz30_candidates(gray, hsv, cfg):
+    """30 levhası adayları: ayardaki yöntemlerin (kenar, MSER, gri maske) birleşimi, sırayla."""
+    boxes, areas = [], []
+    for job in hiz30_jobs(gray, hsv, cfg):
+        b, a = job()
         boxes += b
         areas += a
     return boxes, areas
