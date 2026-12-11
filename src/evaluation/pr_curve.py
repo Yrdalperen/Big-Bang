@@ -29,8 +29,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from experiments.scripts.measure_image_processing import frames
-from src.evaluation.detection_metrics import iou, match_boxes, precision_recall_f1
+from src.evaluation.detection_metrics import NMS_CONTAIN, NMS_IOU, iou, match_boxes, nms, precision_recall_f1
 from src.machine_learning.base_classifier import SINIF_ADLARI
 from src.feature_extraction.preprocess import read_image, write_image
 
@@ -48,7 +47,7 @@ def load_frames(path):
 def short_side(b):
     return min(b[2] - b[0], b[3] - b[1])
 
-
+NMS = (NMS_IOU, NMS_CONTAIN)     # main() --nms-iou / --nms-contain ile değiştirir
 def score(frames, thr, iou_thr, min_side, fp_out=None):
     """thr: sınıf -> eşik. Dönüş: sınıf bazında {"tp", "fp", "fn"} (+ "all").
     fp_out: liste verilirse her yanlış alarm (kare, tahmin) olarak buna eklenir."""
@@ -58,6 +57,8 @@ def score(frames, thr, iou_thr, min_side, fp_out=None):
     for fr in frames:
         gt = fr["gt"]
         kept = [p for p in fr["preds"] if p[4] != 0 and p[5] >= thr[p[4]]]
+        if NMS[0] > 0 and kept:                     # hatla aynı: eşikten SONRA NMS
+            kept = [kept[i] for i in nms([p[:4] for p in kept], [p[5] for p in kept], *NMS)]
         _, _, _, matches = match_boxes([g[:4] for g in gt], [p[:4] for p in kept], iou_thr)
         matched_p = set()
         hit = set()
@@ -181,8 +182,11 @@ def main(argv=None):
     p.add_argument("--gallery-class", type=int, default=None,
                    help="gerçek levhaları galeride gösterilecek sınıf (1 dur ... 5 kasis)")
     p.add_argument("--raw", default=str(RAW_DIR))
+    p.add_argument("--nms-iou", type=float, default=NMS_IOU, help="0 = NMS kapalı (pipeline ile aynı tut)")
+    p.add_argument("--nms-contain", type=float, default=NMS_CONTAIN)
     args = p.parse_args(argv)
-
+    global NMS
+    NMS = (args.nms_iou, args.nms_contain)
     run_dir = Path(args.run) if Path(args.run).exists() else RESULTS_DIR / args.run
     frames = load_frames(run_dir / "preds.jsonl")
     n_gt = Counter(g[4] for fr in frames for g in fr["gt"])

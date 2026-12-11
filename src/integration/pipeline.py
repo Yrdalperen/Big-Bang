@@ -35,6 +35,7 @@ from src.feature_extraction.preprocess import crop, read_image, write_image
 from src.machine_learning.base_classifier import SINIF_ADLARI
 from src.machine_learning.dataset_index import SPLIT_FILE, load_split
 from src.machine_learning.train_experiment import extract_features, make_model
+from src.evaluation.detection_metrics import NMS_CONTAIN, NMS_IOU, iou, match_boxes, nms, precision_recall_f1
 
 RAW_DIR = Path("data/raw")
 MODELS_DIR = Path("experiments/models")
@@ -58,10 +59,12 @@ def load_model(name):
 
 
 # ---------------------------------------------------------------- tek kare
-def run_frame(img, signs, detect, model, features, min_side, min_conf, log=None):
+def run_frame(img, signs, detect, model, features, min_side, min_conf, log=None,
+              nms_iou=NMS_IOU, nms_contain=NMS_CONTAIN):
     """Bir kareyi hattan geçirir. Dönüş: (sonuçlar, aday sayısı, süreler ms).
-    sonuç: {"box", "cls", "conf"} (sınıf 0 ve düşük güvenliler atılmış).
-    log: liste verilirse, eşik ve sınıf 0 elemesinden ÖNCEKİ bütün tahminler buna eklenir."""
+    sonuç: {"box", "cls", "conf"} (sınıf 0 ve düşük güvenliler atılmış, sonra NMS).
+    log: liste verilirse, eşik, sınıf 0 elemesi ve NMS'ten ÖNCEKİ bütün tahminler buna eklenir.
+    nms_iou: 0 ya da daha küçükse NMS uygulanmaz."""
     t = {}
     t0 = time.perf_counter()
     cands = [list(map(float, b)) for b in detect(img, signs)]
@@ -87,6 +90,9 @@ def run_frame(img, signs, detect, model, features, min_side, min_conf, log=None)
                        for b, c, p in zip(boxes, cls, conf))
         out = [{"box": b, "cls": int(c), "conf": float(p)}
                for b, c, p in zip(boxes, cls, conf) if c != 0 and p >= min_conf]
+        if nms_iou > 0 and out:
+            keep = nms([o["box"] for o in out], [o["conf"] for o in out], nms_iou, nms_contain)
+            out = [out[i] for i in keep]
     t["predict"] = time.perf_counter() - t0
     return out, len(cands), {k: v * 1000 for k, v in t.items()}
 
@@ -141,6 +147,10 @@ def main(argv=None):
     p.add_argument("--raw", default=str(RAW_DIR))
     p.add_argument("--tag", default=None)
     p.add_argument("--log-preds", action="store_true",help="eşik öncesi tahminleri preds.jsonl'e yaz (src.evaluation.pr_curve için)")
+    p.add_argument("--nms-iou", type=float, default=NMS_IOU,
+                   help="NMS: bu kadar örtüşen tahminlerden en emini kalır (0 = NMS kapalı)")
+    p.add_argument("--nms-contain", type=float, default=NMS_CONTAIN,
+                   help="NMS: küçük kutunun bu oranı büyüğün içindeyse de aynı nesne sayılır")
     args = p.parse_args(argv)
 
     model, meta = load_model(args.model)
@@ -180,7 +190,8 @@ def main(argv=None):
 
             raw = [] if log_file else None
             preds, n_cand, t = run_frame(img, signs, detect, model, meta["features"],
-                                         args.min_side, args.min_conf, log=raw)
+                                         args.min_side, args.min_conf, log=raw,
+                                         nms_iou=args.nms_iou, nms_contain=args.nms_contain)
             if log_file:
                 # Levha sınıfı tahminlerinin hepsi + levhaya değen sınıf 0 tahminleri
                 boxes = [s["box"] for s in signs]
@@ -244,7 +255,7 @@ def main(argv=None):
 
     result = {"model": args.model, "model_meta": meta, "detector": args.detector,
               "part": args.part, "weather": args.weather, "blur": args.blur,
-              "min_conf": args.min_conf, "step": args.step, "frames": len(rows),
+              "min_conf": args.min_conf, "nms": [args.nms_iou, args.nms_contain], "step": args.step, "frames": len(rows),
               "groups": summary,
               "confusion": {f"{SINIF_ADLARI[a]} -> {SINIF_ADLARI[b]}": v
                             for (a, b), v in sorted(confusion.items())},
