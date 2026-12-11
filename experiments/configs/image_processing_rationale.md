@@ -665,13 +665,16 @@ Kaynak: `python experiments/scripts/measure_image_processing.py compare_colors -
   (benzetimde ~9°'ye kadar kayıp yok). Kamera değişirse ikisi de yeniden ölçülmeli.
 - **Şekil kuralları henüz yok.** Basit köşe sayımı (`approxPolyDP`) Dur levhasında çalışıyor ama
   üçgenlerde (Yol Ver, Kasis) güvenilir değil. (Kaynak: `python experiments/scripts/measure_image_processing.py corners`)
-- **Hız kaydı eski filtrelerle yapıldı.** 10 Aralık, Kaan'ın bilgisayarı (Windows), 6 set, sırayla, 10 karede
-  bir: `detect()` ortalama 103,6 ms / p95 151,4 ms (filtreler a-e). Alperen'in bilgisayarında (9700X,
-  `pipeline.py`, ClearNoon b0 val, 5 karede bir): `detect` ortalama 54,1 ms, p95 83,2 ms.
-  Konum filtresinden sonra (11 Aralık, aynı yöntem, Kaan'ın bilgisayarı): ortalama 58,9 ms, p95 77,8 ms; bu kayıt
-  10 Aralık ile aynı koşulda alınmadı (kırpmasız ortalama bile düştü), farkın tamamı filtreye yazılamaz.
-  ROI eklenince aynı programdaki karşılaştırmada ayrıca −%17. Kesin etki Alperen'in bilgisayarında
-  aynı oturumda önce/sonra ölçümüyle görülecek.
+- **Hız kayıtları Kaan'ın bilgisayarında** (Windows; `eval_detection`, 6 set sırayla, 10 karede bir, train+val).
+  10 Aralık (filtreler a-e): `detect()` ortalama 103,6 ms / p95 151,4 ms. 11 Aralık öğlen (konum filtresi):
+  58,9 / 77,8; bu kayıt 10 Aralık ile aynı koşulda alınmadı (kırpmasız ortalama bile düştü), farkın tamamı
+  filtreye yazılamaz. 11 Aralık akşam (konum + gökyüzü kırpma + paralel + karma MSER): ortalama 24,9 ms /
+  p95 36,6 ms, bulunan levhalar öğlenle aynı. Setlere göre ortalama 15,5 ms (HardRainNoon) ile 42,2 ms
+  (ClearNoon b0) arası. ClearNoon b0'da Town15'in bazı güneşli oturumlarında `detect` 63-78 ms (üç ölçümde de
+  aynı oturumlar; aday işlerinin hepsi, aynı sayıda kutu üretirken, başka setlere göre 1,4-2,4 kat yavaş).
+  Sebebin sahne içeriği mi ölçüm ortamı mı olduğu ayrılmadı (`measure_filters.py job-times`).
+  Alperen'in bilgisayarında (9700X, `pipeline.py`, ClearNoon b0 val, 5 karede bir, 10 Aralık): `detect`
+  ortalama 54,1 ms, p95 83,2 ms. Kesin hız etkisi hedef makinede aynı oturumda önce/sonra ölçümüyle görülecek.
 
 ## 10. Sonuçları tekrar üretmek
 
@@ -704,6 +707,7 @@ python -u experiments/scripts/measure_filters.py --cache-dir <klasör> cache --w
 python experiments/scripts/measure_filters.py --cache-dir <klasör> current
 python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --rois A:0,1,0.216667,1 B:0,1,0.131944,1
 python experiments/scripts/measure_filters.py parts --set ClearNoon_b0 --step 10
+python experiments/scripts/measure_filters.py job-times --sets ClearNoon_b0 ClearNoon_b0.45 WetNoon_b0 --step 10
 python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --parallel-ab
 python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --msers d5:5,60,50000,1 a100:3,100,50000,1 a200:3,200,50000,1 yarim:3,60,50000,0.5 ucdortte:3,60,50000,0.75 karma:3,60,50000,0.5,1
 python experiments/scripts/measure_filters.py variant-loss --set <set> --name <ad> --mser <delta,min_area,max_area,scale[,1=karma]>

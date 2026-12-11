@@ -74,7 +74,7 @@ from src.image_processing.masks import (blue_candidates, edge_candidates,  # noq
                                         gray_candidates, mser_candidates, red_candidates)
 from src.image_processing.preprocess import prepare, shift_boxes                # noqa: E402
 from src.image_processing.detect import (GROUPS, apply_filters, box_props,  # noqa: E402
-                                         candidate_mask, dedupe_frame, detect,
+                                         candidate_jobs, candidate_mask, dedupe_frame, detect,
                                          filter_min_side, generate_candidates, iou_matrix,
                                          position_mask, touches_border)
 from src.machine_learning.dataset_index import SPLIT_FILE, load_split    # noqa: E402
@@ -711,6 +711,98 @@ def part_times(set_key, step):
     pool.shutdown()
 
 
+def hiz30_job_names(cfg):
+    """hiz30_jobs() ile aynı sırada iş adları (kenar, MSER ya da karma MSER'in iki işi, gri)."""
+    c = cfg["hiz_30_candidates"]
+    names = []
+    if "edge" in c["methods"]:
+        names.append("kenar")
+    if "mser" in c["methods"]:
+        m = c["mser"]
+        if float(m.get("scale", 1)) != 1 and m.get("full_band", {}).get("enabled", False):
+            names += ["MSER küçük (bant dışı)", "MSER bant (tam boyut)"]
+        else:
+            names.append("MSER")
+    if "gray_mask" in c["methods"]:
+        names.append("gri")
+    return names
+
+
+def job_times(set_keys, step, top):
+    """detect()'in gerçekten çalıştırdığı aday işlerinin (candidate_jobs) kare kare süresi ve ürettiği kutu
+    sayısı; ayrıca aynı karede detect()'in parçaları (hazırlama, aday üretimi, filtreler) ve tam detect() süresi.
+    JSON'daki ayarlarla; işler burada SIRAYLA ölçülür (hangi işin pahalı olduğunu görmek için), aday üretimi
+    ve detect() ise JSON'daki gibi (parallel). Oturum bazında özet: en yavaş ve en hızlı oturumlar.
+    İçinde test levhası olan kareler kullanılmaz."""
+    cfg = load_config()
+    names = ["kırmızı", "mavi", *hiz30_job_names(cfg)]
+    stages = ["hazırlama", "üretim (detect gibi)", "filtreler"]
+    for set_key in set_keys:
+        d = np.load(CACHE_DIR / f"{set_key}.npz")
+        gt = np.load(CACHE_DIR / f"{set_key}_labels.npz")["gt"]
+        test_frames = set(gt[gt[:, 1] == 2][:, 0].astype(int).tolist())
+        idx = [i for i in range(0, len(d["frames"]), step) if i not in test_frames]
+        rows = []                                    # (oturum, detect ms, {parça/iş: ms}, {parça/iş: kutu})
+        for n, i in enumerate(idx):
+            sess, stem = str(d["frames"][i]).split("/")
+            img = read_image(RAW_DIR / sess / "rgb" / f"{stem}.jpg", cv2.IMREAD_COLOR)
+            for _ in range(2 if n == 0 else 1):     # ilk karede bir kez ısınma
+                t0 = time.perf_counter()
+                p = prepare(img, cfg)
+                t_prep = (time.perf_counter() - t0) * 1000
+                jobs = candidate_jobs(p, cfg)
+                assert len(jobs) == len(names), (len(jobs), names)
+                ms, cnt = {}, {}
+                for name, (_, job) in zip(names, jobs):
+                    t0 = time.perf_counter()
+                    boxes, _ = job()
+                    ms[name] = (time.perf_counter() - t0) * 1000
+                    cnt[name] = len(boxes)
+                t0 = time.perf_counter()
+                groups = generate_candidates(img, cfg)
+                ms["üretim (detect gibi)"] = (time.perf_counter() - t0) * 1000
+                cnt["üretim (detect gibi)"] = sum(len(g["boxes"]) for g in groups.values())
+                t0 = time.perf_counter()
+                kept = apply_filters(groups, cfg, img.shape)
+                ms["filtreler"] = (time.perf_counter() - t0) * 1000
+                cnt["filtreler"] = len(kept)
+                ms["hazırlama"], cnt["hazırlama"] = t_prep, 0
+                t0 = time.perf_counter()
+                detect(img, cfg)
+                t_det = (time.perf_counter() - t0) * 1000
+            rows.append((sess, t_det, ms, cnt))
+        print(f"\nİŞ SÜRELERİ: {set_key}, {step} karede bir, {len(rows)} kare (test levhası olan kareler hariç); "
+              f"işler sırayla ölçüldü, detect() JSON ayarıyla (parallel: {bool(cfg.get('parallel'))})")
+        print(f"  {'':24s} {'ort ms':>7s} {'medyan':>7s} {'p95':>7s} {'kutu/kare':>9s}")
+        det = np.array([r[1] for r in rows])
+        print(f"  {'detect()':24s} {det.mean():7.1f} {np.median(det):7.1f} {np.percentile(det, 95):7.1f}")
+        for k in stages + names:
+            if k == names[0]:
+                print("  işler (sırayla, tek tek):")
+            v = np.array([r[2][k] for r in rows])
+            c = np.mean([r[3][k] for r in rows])
+            print(f"  {k:24s} {v.mean():7.1f} {np.median(v):7.1f} {np.percentile(v, 95):7.1f} {c:9.0f}")
+        by = {}
+        for r in rows:
+            by.setdefault(r[0], []).append(r)
+        cols = ["üretim (detect gibi)", "filtreler", *names]
+        summ = sorted(((s, np.mean([r[1] for r in rs]), {k: np.mean([r[2][k] for r in rs]) for k in cols},
+                        {k: np.mean([r[3][k] for r in rs]) for k in cols}, len(rs)) for s, rs in by.items()),
+                      key=lambda x: -x[1])
+        short = {k: k.split(" ")[0] + (" bant" if "bant (" in k else " küçük" if "küçük" in k else "") for k in cols}
+        head = "".join(f" {short[k]:>12s}" for k in cols)
+        print(f"\n  Oturum bazında (ms; parantezde kutu/kare). En yavaş {top} ve en hızlı {top}:")
+        print(f"  {'oturum':40s} {'kare':>4s} {'detect':>7s}{head}")
+        shown = summ[:top] + [None] + summ[-top:] if len(summ) > 2 * top else summ
+        for x in shown:
+            if x is None:
+                print("  ...")
+                continue
+            s, t_det, ms, cnt, n = x
+            cells = "".join(f" {ms[k]:5.1f}({cnt[k]:5.0f})" for k in cols)
+            print(f"  {s:40s} {n:4d} {t_det:7.1f}{cells}")
+
+
 VARIANT_DIR = Path("experiments/results/detection/variant_loss")
 
 
@@ -892,6 +984,10 @@ def main(argv=None):
     pa = sub.add_parser("parts", help="detect() parçalarının süresi + iş parçacıklarıyla aday üretimi denemesi")
     pa.add_argument("--set", default="ClearNoon_b0")
     pa.add_argument("--step", type=int, default=10)
+    jt = sub.add_parser("job-times", help="detect()'in aday işlerinin süresi ve kutu sayısı, oturum bazında")
+    jt.add_argument("--sets", nargs="+", default=["ClearNoon_b0"])
+    jt.add_argument("--step", type=int, default=10)
+    jt.add_argument("--top", type=int, default=8, help="en yavaş / en hızlı kaç oturum gösterilsin")
     vl = sub.add_parser("variant-loss", help="bir ayar seçeneğinin levha kaybı (train ve val ayrı)")
     vl.add_argument("--set", required=True)
     vl.add_argument("--name", required=True)
@@ -938,6 +1034,8 @@ def main(argv=None):
         speed(a.set, a.step, a.rois, a.parallel_ab, a.msers)
     elif a.cmd == "parts":
         part_times(a.set, a.step)
+    elif a.cmd == "job-times":
+        job_times(a.sets, a.step, a.top)
     elif a.cmd == "variant-loss":
         variant_loss(a.set, a.name, a.mser, a.max_frames)
     elif a.cmd == "variant-summary":
