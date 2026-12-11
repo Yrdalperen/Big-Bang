@@ -7,13 +7,15 @@ Amaç, kodun doğru çalıştığını kontrol etmek; başarı ölçmek değil.
 """
 import copy
 import unittest
+import warnings
 
 import cv2
 import numpy as np
 
 from src.image_processing.config import load_config
-from src.image_processing.detect import (GROUPS, apply_filters, dedupe_mask, detect, detect_unfiltered,
-                                         filter_min_side, generate_candidates, shape_mask)
+from src.image_processing.detect import (GROUPS, FrameSizeError, apply_filters, dedupe_mask, detect,
+                                         detect_unfiltered, filter_min_side, generate_candidates,
+                                         position_mask, shape_mask)
 from src.image_processing.masks import (blue_candidates, blue_mask, group_boxes, hiz30_candidates,
                                         red_candidates, red_mask)
 from src.image_processing.preprocess import prepare, roi_bounds, shift_boxes
@@ -30,6 +32,16 @@ def iou(a, b):
     inter = ix * iy
     union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
     return inter / union if union else 0.0
+
+
+def cfg_no_position():
+    """Gerçek ayarların kopyası, konum filtresi KAPALI. Yapay (küçük) karelerle detect() sınayan testler bunu kullanır:
+    konum eşikleri 1280x720 kamera için ölçüldü (piksel cinsinden); yapay karede nesne "gökyüzünde" kalıp atılır,
+    farklı boyuttaki kare de hata verir. Böylece bu testler sadece kendi işini sınar, ölçümle değişen eşiklere
+    bağlı kalmaz. Konum filtresinin kendisi TestPosition'da sınanır."""
+    cfg = copy.deepcopy(load_config())
+    cfg["filters"]["position"]["enabled"] = False
+    return cfg
 
 
 def canvas(w=320, h=240, color=GRAY_BG):
@@ -144,8 +156,9 @@ class TestDetect(unittest.TestCase):
     def test_output_format(self):
         img = canvas()
         cv2.fillPoly(img, [octagon(160, 120, 40)], RED)
-        boxes = detect(img)
+        boxes = detect(img, cfg_no_position())
         self.assertIsInstance(boxes, list)
+        self.assertTrue(boxes, "en az bir kutu dönmeli (boş listeyle geçmesin)")
         for b in boxes:
             self.assertEqual(len(b), 4)
             self.assertTrue(all(isinstance(v, int) for v in b))
@@ -157,20 +170,20 @@ class TestDetect(unittest.TestCase):
         shape = octagon(160, 120, 40)
         cv2.fillPoly(img, [shape], RED)
         x, y, w, h = cv2.boundingRect(shape)
-        self.assertTrue(any(iou(b, [x, y, x + w, y + h]) > 0.9 for b in detect(img)))
+        self.assertTrue(any(iou(b, [x, y, x + w, y + h]) > 0.9 for b in detect(img, cfg_no_position())))
 
     def test_empty_frame(self):
-        self.assertEqual(detect(canvas()), [])
+        self.assertEqual(detect(canvas(), cfg_no_position()), [])
 
     def test_small_candidate_dropped(self):
         img = canvas()
         cv2.rectangle(img, (100, 100), (109, 109), RED, -1)       # 10 x 10 px kırmızı leke
         small = [100, 100, 110, 110]
         self.assertIn(small, detect_unfiltered(img))                # aday üretiliyor
-        self.assertNotIn(small, detect(img))                        # ama 20 px filtresi atıyor
+        self.assertNotIn(small, detect(img, cfg_no_position()))     # ama 20 px filtresi atıyor
 
     def test_min_side_from_config(self):
-        cfg = copy.deepcopy(load_config())
+        cfg = cfg_no_position()
         img = canvas()
         cv2.rectangle(img, (100, 100), (109, 109), RED, -1)
         cfg["filters"]["min_side"] = 0
@@ -296,13 +309,85 @@ class TestFilters(unittest.TestCase):
         self.assertEqual(len(apply_filters(groups, cfg, (self.H, self.W))), 2)       # farklı gruplar: ikisi de kalır
 
     def test_detect_drops_giant_red_region(self):
-        cfg = copy.deepcopy(load_config())
+        cfg = cfg_no_position()
         cfg["filters"].update(self.F)
         img = canvas(640, 480)
         cv2.rectangle(img, (100, 100), (349, 349), RED, -1)                        # 250 x 250 dolu kırmızı
         self.assertEqual(detect(img, cfg), [])
         cfg["filters"]["max_long"] = {"red": 300, "blue": 300, "hiz_30": 300}
         self.assertIn([100, 100, 350, 350], detect(img, cfg))
+
+
+class TestPosition(unittest.TestCase):
+    """Konum filtresi (f), kare boyutu kontrolü ve gruplar arası tekrar (g). Birim testlerinde eşikler testin
+    içinde açıkça verilir; gerçek JSON sadece son testte, gerçek kamera boyutunda kullanılır."""
+
+    P = {"enabled": True, "frame_size": [640, 480], "horizon_y": 240, "c": 0, "band": [100, 380], "min_ratio": 0.25}
+    EMPTY = {"red": {"boxes": [], "areas": []}, "blue": {"boxes": [], "areas": []}, "hiz_30": {"boxes": [], "areas": []}}
+
+    def keep(self, boxes, **change):
+        return position_mask(np.array(boxes), dict(self.P, **change)).tolist()
+
+    def test_band(self):
+        # 40 px kutular, merkez y: 60 (bandın üstü), 240 (ufuk), 400 (bandın altı); oran kapalı
+        boxes = [[100, 40, 140, 80], [100, 220, 140, 260], [100, 380, 140, 420]]
+        self.assertEqual(self.keep(boxes, min_ratio=0.0), [False, True, False])
+
+    def test_ratio_small_far_dropped_big_kept(self):
+        # ufkun 100 px altında: 20 px kutu oran 0,2 < 0,25 atılır; 40 px kutu oran 0,4 kalır
+        self.assertEqual(self.keep([[100, 330, 120, 350], [100, 320, 140, 360]]), [False, True])
+        # aynı 20 px kutu ufka 60 px uzaktaysa kalır: 20 / 60 = 0,33
+        self.assertEqual(self.keep([[100, 290, 120, 310]]), [True])
+
+    def test_c_is_added_to_distance(self):
+        # c = 20, 20 px kutu: ufka 60 px -> 20 / 80 = 0,25 sınırda kalır; 61 px -> 20 / 81 atılır
+        self.assertEqual(self.keep([[100, 290, 120, 310], [100, 291, 120, 311]], c=20), [True, False])
+
+    def test_c0_box_on_horizon_kept_without_warning(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")                                   # sıfıra bölme uyarısı hata olsun
+            self.assertEqual(self.keep([[100, 230, 120, 250]]), [True])      # merkez tam ufukta: oran sonsuz
+
+    def test_disabled_keeps_all(self):
+        boxes = [[100, 40, 140, 80], [100, 330, 120, 350]]
+        self.assertEqual(self.keep(boxes, enabled=False), [True, True])
+        self.assertEqual(position_mask(np.array(boxes), None).tolist(), [True, True])   # anahtar yoksa kapalı
+
+    def test_frame_size_mismatch_raises(self):
+        f = dict(TestFilters.F, position=self.P)                             # eşikler 640x480 için
+        with self.assertRaises(FrameSizeError):
+            apply_filters(self.EMPTY, {"filters": f}, (720, 1280))           # aday olmasa da hata
+        self.assertEqual(apply_filters(self.EMPTY, {"filters": f}, (480, 640)), [])
+        off = dict(f, position=dict(self.P, enabled=False))
+        self.assertEqual(apply_filters(self.EMPTY, {"filters": off}, (720, 1280)), [])   # kapalıyken kontrol yok
+
+    def test_cross_group_dedupe(self):
+        groups = copy.deepcopy(self.EMPTY)
+        groups["red"] = {"boxes": [[10, 10, 50, 50]], "areas": [1600]}
+        groups["hiz_30"] = {"boxes": [[10, 10, 50, 50]], "areas": [1600]}
+        on = dict(TestFilters.F, cross_group_dedupe=True)
+        off = dict(TestFilters.F, cross_group_dedupe=False)
+        self.assertEqual(apply_filters(groups, {"filters": on}, (480, 640)), [[10, 10, 50, 50]])   # önce gelen kalır
+        self.assertEqual(len(apply_filters(groups, {"filters": off}, (480, 640))), 2)
+
+    def test_config_has_position_keys(self):
+        f = load_config()["filters"]
+        self.assertIn("cross_group_dedupe", f)
+        for k in ("enabled", "frame_size", "horizon_y", "c", "band", "min_ratio"):
+            self.assertIn(k, f["position"])
+
+    def test_real_config_end_to_end(self):
+        """Gerçek JSON, gerçek kamera boyutu: ufuk hizasındaki kırmızı levha bulunur, gökyüzündeki bulunmaz."""
+        p = load_config()["filters"]["position"]
+        fw, fh = p["frame_size"]
+        for cy, expected in ((p["horizon_y"], True), (60, False)):
+            img = canvas(fw, fh)
+            shape = octagon(fw // 2, cy, 20)                                 # ~40 px Dur benzeri
+            cv2.fillPoly(img, [shape], RED)
+            x, y, w, h = cv2.boundingRect(shape)
+            hit = lambda boxes: any(iou(b, [x, y, x + w, y + h]) > 0.9 for b in boxes)
+            self.assertEqual(hit(detect(img)), expected, f"merkez y = {cy}")
+            self.assertTrue(hit(detect(img, cfg_no_position())))             # konum kapalıyken bulunur: atan konum
 
 
 if __name__ == "__main__":

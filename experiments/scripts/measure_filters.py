@@ -28,7 +28,15 @@ Kullanım (repo kökünden):
   python experiments/scripts/measure_filters.py stats
   python experiments/scripts/measure_filters.py filters --stage check
   python experiments/scripts/measure_filters.py filters --stage final --write-config
+  python experiments/scripts/measure_filters.py position --stage check
+  python experiments/scripts/measure_filters.py position --stage final --c <check'te seçilen> --write-config
+  python experiments/scripts/measure_filters.py options
   python experiments/scripts/measure_filters.py verify
+
+Konum filtresi (position, 11 Aralık): bütün gruplar için TEK bant ve TEK oran eşiği.
+  - check: her c değeri için eşikler train levhalarından; c, levha olmayan adayları en çok atan değer
+    olarak SADECE val ve test levhası olmayan karelerde seçilir. Seçilen c val'de bir kez kontrol edilir.
+  - final: seçilen c ile eşikler train + val'den; 6 sette kayıp 0 değilse JSON'a yazılmaz.
 """
 import argparse
 import json
@@ -47,9 +55,9 @@ from src.evaluation.eval_detection import iter_sessions                  # noqa:
 from src.feature_extraction.preprocess import read_image                 # noqa: E402
 from src.image_processing.config import CONFIG_FILE, load_config         # noqa: E402
 from src.image_processing.detect import (GROUPS, apply_filters, box_props,  # noqa: E402
-                                         dedupe_mask, detect, filter_min_side,
-                                         generate_candidates, iou_matrix, shape_mask,
-                                         touches_border)
+                                         candidate_mask, dedupe_frame, detect,
+                                         filter_min_side, generate_candidates, iou_matrix,
+                                         position_mask, touches_border)
 from src.machine_learning.dataset_index import SPLIT_FILE, load_split    # noqa: E402
 
 RAW_DIR = Path("data/raw")
@@ -255,6 +263,10 @@ def ceil2(x):
     return math.ceil(x * 100) / 100
 
 
+def floor3(x):
+    return math.floor(x * 1000) / 1000
+
+
 def thresholds(set_keys, parts, margin, dedupe_iou):
     """Eşikler (JSON'daki filters biçiminde): seçilen parçalardaki her bulunan görünümün en yüksek
     IoU'lu adayını koruyacak aralıklar, payla genişletilmiş ve DIŞA DOĞRU yuvarlanmış.
@@ -276,6 +288,9 @@ def thresholds(set_keys, parts, margin, dedupe_iou):
             acc[gi]["extent"] += pr["extent"][g].tolist()
     th = {"min_side": f0["min_side"], "border_tol": f0["border_tol"],
           "max_long": {}, "aspect": {}, "min_extent": {}, "dedupe_iou": dedupe_iou}
+    for k in ("cross_group_dedupe", "position"):          # bu aşamada hesaplanmaz, JSON'daki hali korunur
+        if k in f0:
+            th[k] = f0[k]
     for gi, name in enumerate(GROUPS):
         a = {k: np.array(v) for k, v in acc[gi].items()}
         th["max_long"][name] = int(math.ceil(a["long"].max() * (1 + margin)))
@@ -294,27 +309,28 @@ def open_filters(th, use):
             f["aspect"][name] = [0.0, 10.0 ** 9]
         if "extent" not in use:
             f["min_extent"][name] = None
+    if "position" not in use:
+        f["position"] = None
+    if "cross" not in use:
+        f["cross_group_dedupe"] = False
     return f
 
 
 def mask_fn(set_key, f, dedupe):
-    """Kayıt üzerinde detect.py'deki filtreleri (shape_mask, dedupe_mask) uygulayan fonksiyon."""
+    """Kayıt üzerinde detect.py'deki filtreleri (candidate_mask, dedupe_frame) uygulayan fonksiyon.
+    dedupe: tekrar eşiği; None ise tekrar filtresi (grup içi ve gruplar arası) uygulanmaz."""
     img_w, img_h = frame_size(set_key)
 
     def fn(start, cand, area):
-        keep = np.zeros(len(cand), bool)
-        for gi, name in enumerate(GROUPS):
-            g = cand[:, 0] == gi
-            keep[g] = shape_mask(name, cand[g, 1:], area[g], f, img_w, img_h)
+        keep = candidate_mask(cand[:, 0], cand[:, 1:], area, f, img_w, img_h)
         if dedupe is None:
             return keep
+        fd = dict(f, dedupe_iou=dedupe)
         out = keep.copy()
         for i in range(len(start) - 1):
             s, e = start[i], start[i + 1]
-            for gi in range(len(GROUPS)):
-                idx = np.where(keep[s:e] & (cand[s:e, 0] == gi))[0] + s
-                if len(idx) > 1:
-                    out[idx] = dedupe_mask(cand[idx, 1:], dedupe)
+            if e - s > 1:
+                out[s:e] = dedupe_frame(cand[s:e, 0], cand[s:e, 1:], keep[s:e], fd)
         return out
     return fn
 
@@ -328,6 +344,8 @@ def run_filters(set_keys, margin, ious, stage, write_config):
     for name in GROUPS:
         ex = "yok" if th["min_extent"][name] is None else f">= {th['min_extent'][name]}"
         print(f"  {name:7s} uzun <= {th['max_long'][name]}  en-boy {th['aspect'][name]} (kenara değen muaf)  doluluk {ex}")
+    # Bu tablo boyut/en-boy/doluluk/grup içi tekrarı ölçer; konum ve gruplar arası tekrar kapalı
+    # (onları "position" komutu ölçer).
     steps = [("filtresiz", [], None), ("+boyut", ["size"], None), ("+en-boy", ["size", "aspect"], None),
              ("+doluluk", ["size", "aspect", "extent"], None)] + \
             [(f"+tekrar {t}", ["size", "aspect", "extent"], t) for t in ious]
@@ -346,6 +364,123 @@ def run_filters(set_keys, margin, ious, stage, write_config):
     return th
 
 
+# ---------------------------------------------------------------- konum (11 Aralık)
+def position_data(set_key, f, sign_parts, non_exclude):
+    """Mevcut filtrelerden (f: a-e) geçen adaylarda:
+    S = sign_parts içindeki her bulunan (sayılan) levhanın en yüksek IoU'lu adayının kutusu,
+    N = levha olmayan adaylar (hiçbir etiketle IoU >= 0,1 vermeyen), içinde non_exclude parçalarından
+        levha OLMAYAN karelerden."""
+    start, cand, area, by_frame, _ = load_set(set_key)
+    keep = mask_fn(set_key, f, f["dedupe_iou"])(start, cand, area)
+    S, N = [], []
+    for i, g in enumerate(by_frame):
+        s, e = start[i], start[i + 1]
+        idx = np.where(keep[s:e])[0] + s
+        if len(idx) == 0:
+            continue
+        m = iou_matrix(g[:, 3:7], cand[idx, 1:]) if len(g) else np.zeros((0, len(idx)))
+        for j in np.where(counted(g, sign_parts))[0]:
+            k = int(np.argmax(m[j]))
+            if m[j, k] >= RULE["match_iou"]:
+                S.append(cand[idx[k], 1:])
+        if not np.isin(g[:, 1], non_exclude).any():
+            far = (m < 0.1).all(axis=0) if len(g) else np.ones(len(idx), bool)
+            N.append(cand[idx[far], 1:])
+    S = np.array(S, np.float64).reshape(-1, 4)
+    N = np.concatenate(N).astype(np.float64) if N else np.zeros((0, 4))
+    return S, N
+
+
+def position_thresholds(S, c, margin, horizon_y, size):
+    """Bütün gruplar için tek bant ve tek oran eşiği: her bulunan levhanın adayını koruyacak aralık,
+    payla genişletilmiş ve dışa doğru yuvarlanmış. Bant payı = açıklığın %margin'i (konum kendi
+    büyüklüğü olan bir değer değil, y = 0 keyfi); oran alt sınırı = en küçük / (1 + margin)."""
+    yc = (S[:, 1] + S[:, 3]) / 2
+    long_side = np.maximum(S[:, 2] - S[:, 0], S[:, 3] - S[:, 1])
+    span = yc.max() - yc.min()
+    with np.errstate(divide="ignore"):                 # c = 0 ve tam ufuktaki levha: oran sonsuz (en küçüğü etkilemez)
+        ratio = long_side / (np.abs(yc - horizon_y) + c)
+    return {"enabled": True, "frame_size": list(size), "horizon_y": horizon_y, "c": c,
+            "band": [int(math.floor(yc.min() - margin * span)), int(math.ceil(yc.max() + margin * span))],
+            "min_ratio": floor3(ratio.min() / (1 + margin))}
+
+
+def step_table(set_keys, variants, parts):
+    """Resmi eşleştirmeyle adım tablosu. variants: [(ad, filters sözlüğü)]. İlk satır temel."""
+    print(f"  {'adım':20s} " + " ".join(f"{k[:14]:>22s}" for k in set_keys))
+    base, res = {}, {}
+    for label, f in variants:
+        cells, losses, means = [], [], []
+        for key in set_keys:
+            tp, total, mc, _ = score_mask(key, mask_fn(key, f, f["dedupe_iou"]), parts)
+            base.setdefault(key, tp)
+            cells.append(f"{tp:4d}/{total} k{base[key] - tp:+d} a{mc:6.0f}")
+            losses.append(base[key] - tp); means.append(mc)
+        res[label] = (losses, means)
+        print(f"  {label:20s} " + " ".join(f"{c:>22s}" for c in cells) + f"   ort. aday {np.mean(means):6.1f}",
+              flush=True)
+    return res
+
+
+def run_position(set_keys, stage, cs, c_final, margin, write_config):
+    as_num = lambda v: int(v) if float(v).is_integer() else v      # JSON'da 80.0 değil 80
+    cs = [as_num(c) for c in cs]
+    c_final = None if c_final is None else as_num(c_final)
+    f0 = load_config()["filters"]
+    base = dict(f0, position=None, cross_group_dedupe=False)          # a-e (bugünkü filtreler)
+    sizes = {frame_size(k) for k in set_keys}
+    if len(sizes) != 1:
+        raise SystemExit(f"Setlerin kare boyutları farklı: {sizes}")
+    size = sizes.pop()                                                 # eşikler bu boyut için geçerli
+    horizon_y = size[1] / 2                                            # kamera eğimi 0 (collect_data.py, live.py)
+    horizon_y = int(horizon_y) if horizon_y == int(horizon_y) else horizon_y
+    if stage == "check":
+        S, N = [], []
+        for key in set_keys:                                           # levhalar: train; levha olmayanlar:
+            s_, n_ = position_data(key, base, [0], [1, 2])             # val ve test levhası olmayan kareler
+            S.append(s_); N.append(n_)
+        S, N = np.concatenate(S), np.concatenate(N)
+        print(f"\nKONUM check: eşikler train levhalarından (n={len(S)}), c seçimi levha olmayan adaylarda "
+              f"(n={len(N)}, val/test levhası olmayan kareler), ufuk y = {horizon_y}, pay %{margin * 100:.0f}")
+        print(f"  {'c':>5s} {'bant':>12s} {'oran >=':>9s} {'atılan (levha olmayan)':>24s}")
+        best = None
+        for c in cs:
+            p = position_thresholds(S, c, margin, horizon_y, size)
+            r = 1 - position_mask(N, p).mean()
+            print(f"  {c:5g} {str(p['band']):>12s} {p['min_ratio']:9.3f} {r * 100:23.1f}%")
+            if best is None or r > best[0]:
+                best = (r, c, p)
+        r, c, p = best
+        print(f"\nSeçilen c = {c:g} (en çok atan). Val kontrolü (bir kez, resmi eşleştirme):")
+        step_table(set_keys, [("temel (a-e)", base), (f"+konum c={c:g}", dict(base, position=p))], ["val"])
+        return c
+    S = np.concatenate([position_data(key, base, [0, 1], [2])[0] for key in set_keys])
+    p = position_thresholds(S, c_final, margin, horizon_y, size)
+    print(f"\nKONUM final: c = {c_final:g}, eşikler train + val levhalarından (n={len(S)}): bant {p['band']}, "
+          f"oran >= {p['min_ratio']}  | kayıp train + val, resmi eşleştirme")
+    res = step_table(set_keys, [("temel (a-e)", base), ("+konum", dict(base, position=p)),
+                                ("+gruplar arası tekrar", dict(base, position=p, cross_group_dedupe=True))],
+                     ["train", "val"])
+    lossless = all(x == 0 for x in res["+konum"][0])                 # JSON'a yazılan: konum açık, gruplar arası kapalı
+    if write_config:
+        if not lossless:
+            print("\nKAYIP VAR: JSON'a yazılmadı.")
+            return
+        th = json.loads(json.dumps(f0))
+        th["cross_group_dedupe"] = False      # ölçüldü: 6 sette 937 aday (%0,022), süre artıyor -> kapalı (11 Aralık)
+        th["position"] = p
+        write_filters_config(th)
+
+
+def run_options(set_keys):
+    """Kayıplı seçenekler (sadece ölçüm, uygulanmaz): bugünkü JSON'a göre kayıp ve karede aday."""
+    f0 = load_config()["filters"]
+    print("\nKAYIPLI SEÇENEKLER (uygulanmadı; kayıp train + val, resmi eşleştirme, temel = bugünkü JSON)")
+    step_table(set_keys, [("temel (JSON)", f0), ("tekrar 0,95", dict(f0, dedupe_iou=0.95)),
+                          ("min_side 24", dict(f0, min_side=24)), ("min_side 28", dict(f0, min_side=28))],
+               ["train", "val"])
+
+
 def write_filters_config(th):
     """JSON'daki "filters" bölümünü hesaplanan eşiklerle değiştirir (dosyanın geri kalanına dokunmaz)."""
     text = CONFIG_FILE.read_text(encoding="utf-8")
@@ -356,8 +491,10 @@ def write_filters_config(th):
              f'    "max_long": {g(th["max_long"])},\n'
              f'    "aspect": {g(th["aspect"])},\n'
              f'    "min_extent": {g(th["min_extent"])},\n'
-             f'    "dedupe_iou": {th["dedupe_iou"]}\n'
-             '  }')
+             f'    "dedupe_iou": {th["dedupe_iou"]}'
+             + (f',\n    "cross_group_dedupe": {json.dumps(th["cross_group_dedupe"])}' if "cross_group_dedupe" in th else "")
+             + (f',\n    "position": {json.dumps(th["position"])}' if "position" in th else "")
+             + '\n  }')
     new, n = re.subn(r'"filters":\s*\{[^{}]*(\{[^{}]*\}[^{}]*)*\}', block, text, count=1)
     assert n == 1, "JSON'da filters bölümü bulunamadı"
     json.loads(new)                                     # geçerli JSON mu?
@@ -434,6 +571,16 @@ def main(argv=None):
                     help="ilk değer JSON'a yazılır; diğerleri sadece karşılaştırma için")
     fl.add_argument("--stage", choices=["check", "final"], default="check")
     fl.add_argument("--write-config", action="store_true", help="final eşikleri JSON'a yaz")
+    po = sub.add_parser("position", help="konum filtresi: tek bant + tek oran (check: c seçimi + val; final: yaz)")
+    po.add_argument("--sets", nargs="+", default=None)
+    po.add_argument("--margin", type=float, default=0.20)
+    po.add_argument("--stage", choices=["check", "final"], default="check")
+    po.add_argument("--cs", type=float, nargs="+", default=[0, 10, 20, 30, 50, 80, 120],
+                    help="check: denenecek c değerleri")
+    po.add_argument("--c", type=float, default=None, help="final: check'te seçilen c")
+    po.add_argument("--write-config", action="store_true", help="final: kayıp 0 ise JSON'a yaz")
+    op = sub.add_parser("options", help="kayıplı seçenekler tablosu (tekrar 0,95, min_side 24/28), sadece ölçüm")
+    op.add_argument("--sets", nargs="+", default=None)
     vf = sub.add_parser("verify", help="kayıt üzerindeki hesap = gerçek karede detect() mı? (+ en kalabalık karelerde süre)")
     vf.add_argument("--sets", nargs="+", default=None)
     vf.add_argument("--spread", type=int, default=12, help="set başına aralıklı kare sayısı")
@@ -457,6 +604,14 @@ def main(argv=None):
         if a.write_config and a.stage != "final":
             p.error("--write-config sadece --stage final ile kullanılır")
         run_filters(a.sets or all_sets(), a.margin, a.dedupe_iou, a.stage, a.write_config)
+    elif a.cmd == "position":
+        if a.stage == "final" and a.c is None:
+            p.error("final için --c gerekli (check'te seçilen)")
+        if a.write_config and a.stage != "final":
+            p.error("--write-config sadece --stage final ile kullanılır")
+        run_position(a.sets or all_sets(), a.stage, a.cs, a.c, a.margin, a.write_config)
+    elif a.cmd == "options":
+        run_options(a.sets or all_sets())
     elif a.cmd == "verify":
         if not verify(a.sets or all_sets(), a.spread, a.crowded):
             sys.exit(1)

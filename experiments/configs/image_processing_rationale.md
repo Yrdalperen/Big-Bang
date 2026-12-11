@@ -58,6 +58,8 @@ IoU ≥ 0,5 veriyorsa levha "bulunabilir" sayılır.
 | `filters.aspect` | Renk grubu başına: en-boy (genişlik / yükseklik) aralığı; dışındaki adaylar atılır (kenara değenler hariç). |
 | `filters.min_extent` | Renk grubu başına: doluluğu (bölge alanı / kutu alanı, ekipteki adıyla extent) bu değerden düşük adaylar atılır. `null` = uygulanmaz. |
 | `filters.dedupe_iou` | Tekrarları birleştirme: aynı grupta kendinden önce gelen bir kutuyla IoU bu değere eşit ya da büyükse kutu atılır. |
+| `filters.cross_group_dedupe` | `true` ise tekrar kuralı gruplar arasında da uygulanır (kırmızı, mavi, 30 sırasıyla; önce gelen kalır). Şu an `false`: denendi, faydası yok (bkz. "Konum filtresi"). |
+| `filters.position` | Konum filtresi, bütün gruplar için tek. `band`: kutu merkezinin y aralığı (piksel). Oran = uzun kenar / (\|y − `horizon_y`\| + `c`) en az `min_ratio` olmalı. `horizon_y`: ufuk; kamera eğimi 0 olduğu için kare yüksekliğinin yarısı. `frame_size`: eşiklerin ölçüldüğü kare boyutu; başka boyutta kare gelirse `detect()` hata verir. `enabled: false` filtreyi kapatır. |
 
 ## 3. Kırmızı maske (Dur, Yol Ver, Kasis)
 
@@ -320,6 +322,130 @@ Karede ortalama aday ~491'den ~282'ye iner (~%43). Kare bazında bulunan sayıla
 - Filtreler adayları değiştirdiği için "levha değil" örnekleri (`src/integration/make_negatives.py`)
   yeniden üretilmelidir.
 
+### Konum filtresi ve gruplar arası tekrar (11 Aralık)
+
+**Amaç: hız.** Alperen'in ölçümünde (9700X) özellik çıkarma aday başına ~0,66 ms sürüyor. Aday sayısını
+kayıpsız azaltmak hattın tamamını hızlandırır. Kabul kuralı aynı: 6 sette, train + val'de kayıp 0.
+
+**Kural.** Uzaktaki levha ufka yakın ve küçük görünür; ufuktan uzakta görünen levha yakındır, yani büyüktür.
+Ufuktan uzak ama küçük aday levha olamaz (gökyüzü, yol yüzeyi). İki koşul var:
+
+- Kutu merkezi `band` içinde olmalı.
+- Oran = uzun kenar / (|y − ufuk| + c) en az `min_ratio` olmalı.
+
+Kamera düz bakıyor (`collect_data.py` ve `live.py`: eğim 0), bu yüzden ufuk karenin ortası: y = 360.
+
+**Eşik yöntemi.** Diğer filtrelerle aynı: her bulunan levhanın en yüksek IoU'lu adayını koruyacak aralık,
+%20 payla genişletilip dışa yuvarlanır. Bantta pay, aralığın genişliğinin %20'sidir; konumun kendi
+büyüklüğü yoktur (y = 0 keyfi). Oran alt sınırı = en küçük oran / 1,2. Eşikler bugünkü filtrelerden
+(a-e) geçen adaylarda ölçülür.
+
+**Tek mi, grup başına mı?** Eşikler train'den, kontrol val'de (c = 30 ile ölçüldü):
+
+| | Val'de kayıp | Atılan levha olmayan aday |
+|---|---|---|
+| Tek bant + tek oran | **0** | %44,0 |
+| Grup başına | **3** (mavi) | %45,3 |
+
+Mavi grupta train'de sadece 133 levha görünümü var; bant 332–382'ye daralıyor ve val'de 3 görünüm
+kaçıyor. Val'de sadece 5 farklı yaya geçidi levhası var. Karar: **tek**.
+
+**c seçimi.** Eşikler train levhalarından. c, levha olmayan adayları en çok atan değer olarak
+**sadece val ve test levhası olmayan karelerde** seçildi; val seçime girmedi.
+
+| c | 0 | 10 | 20 | 30 | 50 | 80 | 120 |
+|---|---|---|---|---|---|---|---|
+| Oran eşiği | 0,235 | 0,215 | 0,194 | 0,176 | 0,150 | 0,122 | 0,098 |
+| Atılan levha olmayan aday | %46,2 | %45,9 | %45,2 | %44,5 | %43,6 | %42,6 | %41,7 |
+
+Bant her c için 219–638.
+
+**Yokuş duyarlılığı (benzetim, sadece train).** Kural ufkun hep y = 360'ta olduğunu varsayar. Araç
+eğilince ufuk kayar. Kare içeriğinin k piksel kaydığı taklit edildi (20 px ≈ 1,8°, 40 px ≈ 3,6° eğim;
+hesap: atan(k / 640)). Perspektif değişimi yok sayıldı; gerçek kontrol canlı denemede.
+Seçim kuralı **ölçümden önce** yazıldı: (1) kaymalarda (±20, ±40) toplam kare kaybı en az olan;
+(2) eşitse en az "oturumda en az bir kez bulundu" kaybı; (3) yine eşitse en çok atılan aday.
+
+| c | 0 | 10 | 20 | 30 | 50 | **80** | 120 |
+|---|---|---|---|---|---|---|---|
+| Kare kaybı (dört kayma toplamı) | 6 | 6 | 4 | 4 | 1 | **0** | 0 |
+| "Oturumda en az bir kez bulundu" kaybı | 0 | 0 | 0 | 0 | 0 | **0** | 0 |
+
+Train'de bugünkü filtrelerle 5.340 görünüm ve 1.048 oturum-levha bulunuyor. Kayıpların hepsi +40 px
+kaymada. Kaybın başladığı kayma: c = 0'da +25 px (~2,2°), c = 80'de +45 px (~4,0°). c = 0'ın 6 kaybı
+aslında 2 levha (aynı kare farklı hava setlerinde); ikisi de ufkun 84–110 px altında duran küçük levha,
+nedeni oran. Kurala göre seçilen: **c = 80**. Bedeli: c = 0'a göre 3,6 puan daha az atılan aday.
+
+**Val kontrolü ve son aşama** (resmi eşleştirme, `match_boxes`):
+
+| | 6 sette kayıp | Karede aday (ort., test levhası olmayan karelerde) |
+|---|---|---|
+| Bugünkü filtreler (a-e) | — | 282,2 |
+| + konum, eşikler train'den, kayıp val'de | **0** | 165,1 |
+| + konum, eşikler train + val'den, kayıp train + val'de | **0** | **165,1 (−%41,5)** |
+
+Son eşikler: bant **219–638**, c = **80**, oran ≥ **0,122**, ufuk 360, kare 1280×720.
+
+**Fiziksel tutarlılık (train + val, 161 levha).** Etiket kutusu ve mesafeden levhanın kameraya göre
+yüksekliği hesaplandı (eğim 0 varsayımıyla). 3 levha, kare kenarından çıkmadan önce bandın dışına
+düşebilir; hepsi son ~1 metrede. 41 levhada aynı levhanın hesaplanan yüksekliği görünümler arasında
+0,5 m'den fazla değişiyor: düz yol varsayımı bu durumlarda tutmuyor. Nedeni ölçülmedi (olası: yokuşta
+araç eğimi ya da farklı yükseklikteki yollar). Bant bu görünümleri zaten kapsıyor (kayıp 0).
+
+**Gruplar arası tekrar: denendi, kapalı.** Aynı kutuyu iki grup bulduysa özellik çıkarma iki kez yapılır
+(`pipeline.py` grup bilgisini kullanmıyor). Ölçüm (konumdan sonra, tekrar 0,97):
+
+- 6 sette sadece **937 aday** atıyor (adayların %0,022'si, karede ~0,08). Kayıp 0.
+- Tekrar filtresinin süresi kare başına ortalama 0,53 ms'den 0,78 ms'ye çıkıyor (ölçüm, Linux).
+- Kazandırdığı süre ~0,07 ms (hesap: Alperen'in aday başına 0,66 ms ölçümünden, doğrudan ölçülmedi).
+
+Kod duruyor, JSON'da `cross_group_dedupe: false`. Tekrar eşiği ya da gruplar değişirse yeniden ölçülebilir.
+
+**Kayıplı seçenekler (ölçüldü, uygulanmadı;** temel = yeni JSON, 165,1 aday):
+
+| Seçenek | Kayıp (6 set) | Karede aday |
+|---|---|---|
+| Tekrar 0,95 | 2 (sağanak ve ıslakta birer; set başına %0,09) | 145,0 (−%12) |
+| min_side 24 | set başına 105–129 (~%10) | 125,6 |
+| min_side 28 | set başına 278–286 (~%24) | 97,7 |
+
+min_side seçenekleri kabul edilemez. Tekrar 0,95 "2. seçenek" sınırının (%0,1) içinde; hız yetmezse
+konuşulacak aday odur.
+
+**Filtre süresi.** Konum, tekrar filtresinden önce uygulandığı için tekrar filtresine giren aday azaldı.
+En kalabalık karelerde (`verify`, set başına en kalabalık 2 kare) filtrelerin süresi:
+
+| | Önce (10 Aralık) | Konumdan sonra |
+|---|---|---|
+| Linux sanal makine | ~20–31 ms | 1,3–5,5 ms |
+| Kaan'ın bilgisayarı (Windows) | ~87–116 ms | 1,6–21,2 ms |
+
+**Kare boyutu kontrolü.** Konum eşikleri piksel cinsinden ve 1280×720 / FOV 90 kamera için geçerli.
+Kamera boyutu değişirse kural hiçbir hata vermeden levhaların çoğunu atardı. Bu yüzden JSON'a
+`frame_size` yazıldı; konum açıkken başka boyutta kare gelirse `detect()` `FrameSizeError` verir.
+Bugün `detect()`'i çağıran her yer (`eval_detection.py`, `pipeline.py`, `live.py`, `make_negatives.py`)
+1280×720 kare veriyor.
+
+**Testler neden değişti?** Yeni JSON ile iki test kırıldı, ikisi yanlış nedenle geçiyordu. Bu testler
+320×240 ve 640×480 yapay kare kullanıyor; nesne, 1280×720 kamerada "gökyüzü" sayılan yerde kalıyor.
+Kod doğru çalışıyordu; testlerin varsayımı eskimişti. Düzeltme:
+
+- Yapay kareyle `detect()` sınayan testler `cfg_no_position()` yardımcısını kullanır (gerçek JSON,
+  konum kapalı). Böylece ölçümle değişen eşiklere bağlı kalmazlar.
+- `test_output_format` artık en az bir kutu dönmesini de istiyor (boş listeyle geçmesin).
+- Yeni `TestPosition`: açık eşiklerle bant, oran, c, kapalı anahtar, kare boyutu hatası, gruplar arası
+  tekrar; ayrıca gerçek JSON ile 1280×720 karede uçtan uca test.
+
+**Bilinen durum:**
+- Val, c seçiminde kullanılmadı ama her kontrol aşamasında görüldü; kısmen ayar verisine dönüştü.
+  El değmemiş kontrol test levhalarındadır.
+- Yokuş duyarlılığı bir benzetimdir. Cumartesi canlı denemede izlenecek. Canlıda araç eğimi (pitch)
+  kaydedilirse ve eğimler hep ~2°'nin altındaysa c = 0 yeniden değerlendirilebilir.
+- Tek/grup başına karşılaştırması, fiziksel tutarlılık ve yokuş duyarlılığı tabloları repodaki betikle
+  değil, ayrı analiz betikleriyle üretildi.
+- Filtreler adayları değiştirdiği için "levha değil" örnekleri (`src/integration/make_negatives.py`)
+  yeniden üretilmelidir.
+
 ## 8. Hava koşullarında karşılaştırma
 
 Tartışmalı seçenekler 6 sette ölçüldü. Her sette **aynı ayar levhaları** (train + val) kullanıldı;
@@ -368,11 +494,14 @@ Kaynak: `python experiments/scripts/measure_image_processing.py compare_colors -
 - **Trafik yok.** Veri setinde başka araç yok; kırmızı/mavi araçlardan gelecek yanlış adaylar
   ölçülmedi.
 - **IoU 0,5** çalışma değeri. Proje eşiği farklıysa sonuçlar değişir.
+- **Konum filtresi düz yol ve sabit kamera varsayar** (ufuk y = 360, kare 1280×720). Yokuşta ufuk kayar;
+  benzetimde ~4°'ye kadar kayıp yok (bkz. "Konum filtresi"). Kamera değişirse eşikler yeniden ölçülmeli.
 - **Şekil kuralları henüz yok.** Basit köşe sayımı (`approxPolyDP`) Dur levhasında çalışıyor ama
   üçgenlerde (Yol Ver, Kasis) güvenilir değil. (Kaynak: `python experiments/scripts/measure_image_processing.py corners`)
-- **Hız henüz kayıt altına alınmadı.** Filtre sonrası kare başına süre (ortalama ve p95) 6 sette ölçülecek;
-  MSER delta 3 ve tekrar filtresinin en kalabalık karelerdeki süresi buna dahil. Karede aday sayısı ölçüldü
-  (bkz. "Aday filtreleri").
+- **Hız kaydı eski filtrelerle yapıldı.** 10 Aralık, Kaan'ın bilgisayarı (Windows), 6 set, sırayla, 10 karede
+  bir: `detect()` ortalama 103,6 ms / p95 151,4 ms (filtreler a-e). Alperen'in bilgisayarında (9700X,
+  `pipeline.py`, ClearNoon b0 val, 5 karede bir): `detect` ortalama 54,1 ms, p95 83,2 ms. Konum filtresinden
+  sonra yeniden ölçülecek. Karede aday sayısı ölçüldü (bkz. "Aday filtreleri").
 
 ## 10. Sonuçları tekrar üretmek
 
@@ -395,6 +524,10 @@ python experiments/scripts/measure_filters.py score
 python experiments/scripts/measure_filters.py stats
 python experiments/scripts/measure_filters.py filters --stage check
 python experiments/scripts/measure_filters.py filters --stage final --dedupe-iou 0.97 0.95 --write-config
+python experiments/scripts/measure_filters.py position --stage check
+python experiments/scripts/measure_filters.py position --stage check --cs 80
+python experiments/scripts/measure_filters.py position --stage final --c 80 --write-config
+python experiments/scripts/measure_filters.py options
 python experiments/scripts/measure_filters.py verify
 ```
 

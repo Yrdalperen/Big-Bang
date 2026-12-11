@@ -14,6 +14,15 @@ Adımlar:
                     (border_tol piksel içinde) değen adaylar muaf, çünkü kenarda kesilen levha ince görünür
      d) min_extent: doluluğu (bölge alanı / kutu alanı) bu değerden düşük adaylar atılır; null = uygulanmaz
      e) dedupe_iou: aynı grupta kendinden ÖNCE gelen bir kutuyla IoU >= eşik veren kutu atılır (tekrar)
+  5) Bütün gruplar için ortak filtreler                              [ayar: filters]
+     f) position:   konum. Kutu merkezi (yc) bant içinde olmalı ve oran = uzun kenar / (|yc - ufuk| + c)
+                    en az min_ratio olmalı: ufuktan uzak ama küçük aday levha olamaz (gökyüzü, yol yüzeyi).
+                    Ufuk = kamera eğimi 0 olduğu için kare yüksekliğinin yarısı. enabled: false ile kapanır.
+                    Eşikler piksel cinsinden ve frame_size boyutundaki kamera için ölçüldü: başka boyutta kare
+                    gelirse sessizce levha atmasın diye hata verilir (FrameSizeError).
+     g) cross_group_dedupe: true ise tekrar kuralı (e) gruplar arasında da uygulanır: aynı kutuyu iki grup
+                    bulduysa özellik çıkarma iki kez yapılmasın. Sıra kırmızı, mavi, 30; önce gelen kalır.
+     f ve g anahtarları JSON'da yoksa kapalı sayılır (eski ayar dosyalarıyla da çalışsın diye).
 
 Kutu biçimi: [x1, y1, x2, y2], piksel, tam sayı; x2 ve y2 kutunun dışındaki ilk piksel.
 Bütün sayılar experiments/configs/image_processing.json dosyasından gelir. Eşiklerin nasıl
@@ -83,6 +92,32 @@ def shape_mask(name, boxes, areas, f, img_w, img_h):
     return keep
 
 
+class FrameSizeError(ValueError):
+    """Konum filtresi açıkken, eşiklerin ölçüldüğü boyuttan farklı bir kare geldi."""
+
+
+def check_frame_size(p, img_w, img_h):
+    """Konum filtresi açıksa kare boyutu, eşiklerin ölçüldüğü boyutla (filters.position.frame_size) aynı olmalı."""
+    if p and p["enabled"] and [img_w, img_h] != list(p["frame_size"]):
+        fw, fh = p["frame_size"]
+        raise FrameSizeError(f"Konum filtresinin eşikleri {fw}x{fh} kare için ölçüldü, gelen kare {img_w}x{img_h}. "
+                             "Eşikleri bu kamerada yeniden ölçün (measure_filters.py position) "
+                             "ya da filters.position.enabled = false yapın.")
+
+
+def position_mask(boxes, p):
+    """Konum filtresi (f). p = filters.position; None ya da enabled: false ise hepsi kalır."""
+    b = np.asarray(boxes, np.float64).reshape(-1, 4)
+    if not p or not p["enabled"]:
+        return np.ones(len(b), bool)
+    yc = (b[:, 1] + b[:, 3]) / 2
+    long_side = np.maximum(b[:, 2] - b[:, 0], b[:, 3] - b[:, 1])
+    lo, hi = p["band"]
+    with np.errstate(divide="ignore"):                 # c = 0 ve tam ufuktaki kutu: oran sonsuz, kalır
+        ratio = long_side / (np.abs(yc - p["horizon_y"]) + p["c"])
+    return (yc >= lo) & (yc <= hi) & (ratio >= p["min_ratio"])
+
+
 def iou_matrix(a, b):
     """a: (G, 4), b: (N, 4) kutular -> (G, N) IoU matrisi (float32)."""
     a = np.asarray(a, np.float32).reshape(-1, 4)
@@ -108,20 +143,55 @@ def dedupe_mask(boxes, thr):
     return ~(m >= thr).any(axis=0)
 
 
+def candidate_mask(gids, boxes, areas, f, img_w, img_h):
+    """Kareye bağlı olmayan filtreler (a-d grup başına, f ortak). gids[i] = i. adayın grup sırası
+    (GROUPS içindeki). Birden çok karenin adayları birlikte verilebilir (ölçüm betiği böyle kullanır)."""
+    gids = np.asarray(gids)
+    boxes = np.asarray(boxes).reshape(-1, 4)
+    areas = np.asarray(areas, np.float64).reshape(-1)
+    keep = np.zeros(len(gids), bool)
+    for gi, name in enumerate(GROUPS):
+        g = gids == gi
+        if g.any():
+            keep[g] = shape_mask(name, boxes[g], areas[g], f, img_w, img_h)
+    check_frame_size(f.get("position"), img_w, img_h)
+    return keep & position_mask(boxes, f.get("position"))
+
+
+def dedupe_frame(gids, boxes, keep, f):
+    """Bir karenin adaylarında tekrar: önce grup içinde (e), sonra açıksa gruplar arasında (g).
+    Adaylar grup sırasıyla (kırmızı, mavi, 30) dizili olmalı. Dönüş: yeni maske."""
+    gids = np.asarray(gids)
+    boxes = np.asarray(boxes).reshape(-1, 4)
+    out = np.asarray(keep, bool).copy()
+    for gi in range(len(GROUPS)):
+        idx = np.where(out & (gids == gi))[0]
+        if len(idx) > 1:
+            out[idx] = dedupe_mask(boxes[idx], f["dedupe_iou"])
+    if f.get("cross_group_dedupe", False):
+        idx = np.where(out)[0]
+        if len(idx) > 1:
+            out[idx] = dedupe_mask(boxes[idx], f["dedupe_iou"])
+    return out
+
+
 def apply_filters(groups, cfg, img_shape):
-    """Filtreleri (a-e) her gruba uygular ve kalanları tek listede birleştirir."""
+    """Filtreleri (a-g) uygular, kalanları tek listede (grup sırasıyla) döndürür."""
     f = cfg["filters"]
     img_h, img_w = img_shape[:2]
-    out = []
-    for name in GROUPS:
-        boxes = groups[name]["boxes"]
-        if not boxes:
-            continue
-        b = np.asarray(boxes, np.int64).reshape(-1, 4)
-        kept = b[shape_mask(name, b, groups[name]["areas"], f, img_w, img_h)]
-        kept = kept[dedupe_mask(kept, f["dedupe_iou"])]
-        out += kept.tolist()
-    return out
+    check_frame_size(f.get("position"), img_w, img_h)     # aday olmasa da: yanlış kamera hemen fark edilsin
+    gids, boxes, areas = [], [], []
+    for gi, name in enumerate(GROUPS):
+        gids += [gi] * len(groups[name]["boxes"])
+        boxes += list(groups[name]["boxes"])
+        areas += list(groups[name]["areas"])
+    if not boxes:
+        return []
+    gids = np.array(gids)
+    b = np.asarray(boxes, np.int64).reshape(-1, 4)
+    keep = candidate_mask(gids, b, areas, f, img_w, img_h)
+    keep = dedupe_frame(gids, b, keep, f)
+    return b[keep].tolist()
 
 
 def detect(img_bgr, cfg=None):
