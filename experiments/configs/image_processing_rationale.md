@@ -431,8 +431,10 @@ Bugün `detect()`'i çağıran her yer (`eval_detection.py`, `pipeline.py`, `liv
 320×240 ve 640×480 yapay kare kullanıyor; nesne, 1280×720 kamerada "gökyüzü" sayılan yerde kalıyor.
 Kod doğru çalışıyordu; testlerin varsayımı eskimişti. Düzeltme:
 
-- Yapay kareyle `detect()` sınayan testler `cfg_no_position()` yardımcısını kullanır (gerçek JSON,
-  konum kapalı). Böylece ölçümle değişen eşiklere bağlı kalmazlar.
+- Yapay kareyle `detect()` sınayan testler `cfg_synthetic()` yardımcısını kullanır: gerçek JSON'un bir
+  kopyası; bu kopyada konum filtresi, gökyüzü kırpma ve karma MSER kapalıdır (üçü de 1280×720 kameraya
+  göre ayarlı, yapay karede anlamsız). Gerçek ayarda üçü de açıktır ve ayrı testlerle gerçek JSON'la
+  sınanır.
 - `test_output_format` artık en az bir kutu dönmesini de istiyor (boş listeyle geçmesin).
 - Yeni `TestPosition`: açık eşiklerle bant, oran, c, kapalı anahtar, kare boyutu hatası, gruplar arası
   tekrar; ayrıca gerçek JSON ile 1280×720 karede uçtan uca test.
@@ -440,7 +442,7 @@ Kod doğru çalışıyordu; testlerin varsayımı eskimişti. Düzeltme:
 **Bilinen durum:**
 - Val, c seçiminde kullanılmadı ama her kontrol aşamasında görüldü; kısmen ayar verisine dönüştü.
   El değmemiş kontrol test levhalarındadır.
-- Yokuş duyarlılığı bir benzetimdir. Cumartesi canlı denemede izlenecek. Canlıda araç eğimi (pitch)
+- Yokuş duyarlılığı bir benzetimdir. Canlı denemede izlenecek. Canlıda araç eğimi (pitch)
   kaydedilirse ve eğimler hep ~2°'nin altındaysa c = 0 yeniden değerlendirilebilir.
 - Tek/grup başına karşılaştırması, fiziksel tutarlılık ve yokuş duyarlılığı tabloları repodaki betikle
   değil, ayrı analiz betikleriyle üretildi.
