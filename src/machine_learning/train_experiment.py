@@ -21,6 +21,13 @@ Küçük kutular için iki varyant (A3):
   (b) >=10 px ile eğit ve ölç:
       --min-side 10
 
+Sınıf 0 ("levha değil", A1):
+  --negatives <csv ...>  make_negatives çıktısı CSV dosyaları. Eğitime/ölçüme sınıf 0
+  örnekleri eklenir; raporda sınıf 0 için precision/recall ve karmaşıklık matrisi çıkar.
+  Negatifler yalnızca train ve val için üretilir (test'e dokunulmaz), bu yüzden
+  sınıf 0 --final test ölçümünde yer almaz.
+    --negatives experiments\\results\\negatives\\random_train_k5.csv experiments\\results\\negatives\\random_val_k5.csv
+
 Kullanım (proje kök klasöründen):
   .venv\\Scripts\\python.exe -m src.machine_learning.train_experiment --algo svm --features hog
   .venv\\Scripts\\python.exe -m src.machine_learning.train_experiment --algo rf --features hog hsv --weather ClearNoon --blur 0
@@ -37,7 +44,8 @@ import numpy as np
 from src.feature_extraction.features import FEATURE_NAMES, extract_features  # noqa: F401
 from src.machine_learning.base_classifier import SINIF_ADLARI
 from src.machine_learning.dataset_index import (RAW_DIR, SPLIT_FILE, build_index,
-                                                load_crop, load_split, select)
+                                                load_crop, load_negatives, load_split,
+                                                select)
 
 RESULTS_DIR = Path("experiments/results")
 DEFAULT_MIN_SIDE = 20
@@ -83,6 +91,21 @@ def report(y_true, y_pred):
     f1 = f1_score(y_true, y_pred, average="macro")
     print(classification_report(y_true, y_pred, labels=labels, target_names=names, zero_division=0))
     return acc, f1
+
+
+def confusion(y_true, y_pred):
+    """Karmaşıklık matrisini yazdırır (satır = gerçek, sütun = tahmin) ve sözlük döner."""
+    from sklearn.metrics import confusion_matrix
+    y_true, y_pred = np.asarray(y_true), np.asarray(y_pred)
+    labels = sorted(set(y_true.tolist()) | set(y_pred.tolist()))
+    cm = confusion_matrix(y_true, y_pred, labels=labels)
+    names = [SINIF_ADLARI[c] for c in labels]
+    w = max(len(n) for n in names)
+    print("Karmaşıklık matrisi (satır = gerçek, sütun = tahmin):")
+    print(" " * (w + 1) + "".join(f"{c:>8d}" for c in labels))
+    for n, row in zip(names, cm):
+        print(f"{n:>{w}s} " + "".join(f"{v:8d}" for v in row))
+    return {"labels": [int(c) for c in labels], "matrix": cm.tolist()}
 
 
 def per_condition(used, y_true, y_pred):
@@ -132,6 +155,8 @@ def tag_of(args):
     w = "tum" if not args.weather else "-".join(args.weather)
     b = "hepsi" if args.blur is None else f"b{args.blur:g}"
     t = f"{args.algo}_{'-'.join(args.features)}_{w}_{b}_ms{args.min_side}"
+    if args.negatives:
+        t += "_neg"
     if is_cross(args):
         ew = "tum" if not args.eval_weather else "-".join(args.eval_weather)
         eb = "hepsi" if args.eval_blur is None else f"b{args.eval_blur:g}"
@@ -158,6 +183,8 @@ def main(argv=None):
                    help="--final'da test için hava (varsayılan: --weather ile aynı)")
     p.add_argument("--test-blur", type=float, default=None,
                    help="--final'da test için blur (varsayılan: --blur ile aynı)")
+    p.add_argument("--negatives", nargs="+", default=None,
+                   help="sınıf 0 (levha değil) örnekleri: make_negatives çıktısı CSV dosya(lar)ı")
     p.add_argument("--min-side", type=int, default=DEFAULT_MIN_SIDE,
                    help=f"kısa kenarı bundan küçük kutuları ele (piksel, varsayılan {DEFAULT_MIN_SIDE})")
     p.add_argument("--folds", type=int, default=5)
@@ -169,7 +196,7 @@ def main(argv=None):
     rows = build_index(args.raw)
     split = load_split(args.split_file)
     result = {"algo": args.algo, "features": args.features, "weather": args.weather,
-              "blur": args.blur, "min_side": args.min_side}
+              "blur": args.blur, "min_side": args.min_side, "negatives": args.negatives}
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
 
     # ---------------- Koşullar arası mod (TEST'e dokunmaz) ----------------
@@ -177,6 +204,14 @@ def main(argv=None):
         ev_ms = args.min_side if args.eval_min_side is None else args.eval_min_side
         tr_rows = select(rows, split, "train", args.weather, args.blur, args.min_side)
         ev_rows = select(rows, split, "val", args.eval_weather, args.eval_blur, ev_ms)
+        if args.negatives:
+            tr_neg = load_negatives(args.negatives, ["train"], args.weather, args.blur, args.min_side)
+            ev_neg = load_negatives(args.negatives, ["val"], args.eval_weather, args.eval_blur, ev_ms)
+            print(f"Sınıf 0 (levha değil): eğitime {len(tr_neg)}, ölçüme {len(ev_neg)} örnek")
+            if not tr_neg or not ev_neg:
+                raise SystemExit("Negatif CSV'de seçime uyan satır yok (parça / hava / blur?).")
+            tr_rows = tr_rows + tr_neg
+            ev_rows = ev_rows + ev_neg
         print(f"Eğitim (train, >= {args.min_side} px) kutu: {len(tr_rows)}   "
               f"Ölçüm (val, >= {ev_ms} px) kutu: {len(ev_rows)}")
         if not tr_rows or not ev_rows:
@@ -189,6 +224,7 @@ def main(argv=None):
         print("\n=== Koşullar arası ölçüm (VAL) ===")
         acc, f1 = report(ye, pred)
         print(f"Doğruluk: {acc:.3f}   Makro-F1: {f1:.3f}")
+        result["confusion"] = confusion(ye, pred)
         result.update({"mode": "cross", "eval_weather": args.eval_weather,
                        "eval_blur": args.eval_blur, "eval_min_side": ev_ms,
                        "val_acc": acc, "val_macro_f1": f1})
@@ -204,9 +240,15 @@ def main(argv=None):
     # ---------------- Levha-gruplu çapraz doğrulama ----------------
     dev_rows = (select(rows, split, "train", args.weather, args.blur, args.min_side)
                 + select(rows, split, "val", args.weather, args.blur, args.min_side))
-    print(f"Geliştirme (train+val, >= {args.min_side} px) kutu sayısı: {len(dev_rows)}")
     if not dev_rows:
         raise SystemExit("Seçime uyan kutu yok (filtreleri kontrol et).")
+    if args.negatives:
+        neg = load_negatives(args.negatives, ["train", "val"], args.weather, args.blur, args.min_side)
+        print(f"Sınıf 0 (levha değil): {len(neg)} örnek ({', '.join(args.negatives)})")
+        if not neg:
+            raise SystemExit("Negatif CSV'de seçime uyan satır yok (parça / hava / blur?).")
+        dev_rows = dev_rows + neg
+    print(f"Geliştirme (train+val, >= {args.min_side} px) kutu sayısı: {len(dev_rows)}")
 
     print("Özellikler çıkarılıyor...")
     X, y, g, used = build_xy(dev_rows, args.features, args.raw)
@@ -222,6 +264,7 @@ def main(argv=None):
     print("\n=== Gruplu çapraz doğrulama (train+val) ===")
     acc, f1 = report(y, oof)
     print(f"Doğruluk: {acc:.3f}   Makro-F1: {f1:.3f}")
+    result["confusion"] = confusion(y, oof)
     print("\n--- Koşul bazında ---")
     result.update({"mode": "cv", "cv_acc": acc, "cv_macro_f1": f1,
                    "by_condition": per_condition(used, y, oof)})
@@ -233,12 +276,16 @@ def main(argv=None):
         tw = args.weather if args.test_weather is None else args.test_weather
         tb = args.blur if args.test_blur is None else args.test_blur
         test_rows = select(rows, split, "test", tw, tb, args.min_side)
+        if args.negatives:
+            print("UYARI: test parçası için negatif örnek üretilmez (make_negatives test'e "
+                  "dokunmaz). Model sınıf 0 ile eğitildi ama sınıf 0 testte ölçülmüyor.")
         Xt, yt, _, tused = build_xy(test_rows, args.features, args.raw)
         m = make_model(args.algo).fit(X, y)
         pt = m.predict(Xt)
         print("\n=== TEST ===")
         tacc, tf1 = report(yt, pt)
         print(f"Doğruluk: {tacc:.3f}   Makro-F1: {tf1:.3f}")
+        result["test_confusion"] = confusion(yt, pt)
         print("\n--- Test, koşul bazında ---")
         result.update({"test_weather": tw, "test_blur": tb, "test_acc": tacc,
                        "test_macro_f1": tf1, "test_by_condition": per_condition(tused, yt, pt)})
