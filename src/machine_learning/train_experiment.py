@@ -28,6 +28,12 @@ Sınıf 0 ("levha değil", A1):
   sınıf 0 --final test ölçümünde yer almaz.
     --negatives experiments\\results\\negatives\\random_train_k5.csv experiments\\results\\negatives\\random_val_k5.csv
 
+Negatiflerin gruplanması (sadece çapraz doğrulamada, --neg-group):
+  session (varsayılan): negatifler oturum bazında gruplanır (bg@<oturum>).
+  route: negatifler rota bazında gruplanır (bg@<harita>_<spawn>). Aynı rotanın
+         6 hava varyantı aynı arka planı gösterir; rota gruplamasında hepsi aynı
+         katta kalır, model test ettiği arka planı eğitimde görmez (daha sıkı ölçüm).
+
 Kullanım (proje kök klasöründen):
   .venv\\Scripts\\python.exe -m src.machine_learning.train_experiment --algo svm --features hog
   .venv\\Scripts\\python.exe -m src.machine_learning.train_experiment --algo rf --features hog hsv --weather ClearNoon --blur 0
@@ -45,7 +51,7 @@ from src.feature_extraction.features import FEATURE_NAMES, extract_features  # n
 from src.machine_learning.base_classifier import SINIF_ADLARI
 from src.machine_learning.dataset_index import (RAW_DIR, SPLIT_FILE, build_index,
                                                 load_crop, load_negatives, load_split,
-                                                select)
+                                                regroup_by_route, select)
 
 RESULTS_DIR = Path("experiments/results")
 DEFAULT_MIN_SIDE = 20
@@ -157,6 +163,8 @@ def tag_of(args):
     t = f"{args.algo}_{'-'.join(args.features)}_{w}_{b}_ms{args.min_side}"
     if args.negatives:
         t += "_neg"
+        if args.neg_group == "route" and not is_cross(args):
+            t += "-rota"
     if is_cross(args):
         ew = "tum" if not args.eval_weather else "-".join(args.eval_weather)
         eb = "hepsi" if args.eval_blur is None else f"b{args.eval_blur:g}"
@@ -185,6 +193,9 @@ def main(argv=None):
                    help="--final'da test için blur (varsayılan: --blur ile aynı)")
     p.add_argument("--negatives", nargs="+", default=None,
                    help="sınıf 0 (levha değil) örnekleri: make_negatives çıktısı CSV dosya(lar)ı")
+    p.add_argument("--neg-group", choices=["session", "route"], default="session",
+                   help="Çapraz doğrulamada negatiflerin gruplanması: session (oturum, varsayılan) "
+                        "ya da route (harita+spawn; aynı rotanın hava varyantları aynı katta kalır)")
     p.add_argument("--min-side", type=int, default=DEFAULT_MIN_SIDE,
                    help=f"kısa kenarı bundan küçük kutuları ele (piksel, varsayılan {DEFAULT_MIN_SIDE})")
     p.add_argument("--folds", type=int, default=5)
@@ -247,6 +258,13 @@ def main(argv=None):
         print(f"Sınıf 0 (levha değil): {len(neg)} örnek ({', '.join(args.negatives)})")
         if not neg:
             raise SystemExit("Negatif CSV'de seçime uyan satır yok (parça / hava / blur?).")
+        if args.neg_group == "route":
+            regroup_by_route(neg, args.raw)
+        n_grp = len({r["key"] for r in neg})
+        ad = "rota" if args.neg_group == "route" else "oturum"
+        print(f"Negatif grupları ({ad} bazlı): {n_grp} grup")
+        result["neg_group"] = args.neg_group
+        result["neg_n_groups"] = n_grp
         dev_rows = dev_rows + neg
     print(f"Geliştirme (train+val, >= {args.min_side} px) kutu sayısı: {len(dev_rows)}")
 

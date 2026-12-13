@@ -229,8 +229,9 @@ def load_negatives(paths, parts, weather=None, blur=None, min_side=None):
 
     Dönen satırlar select()'in döndürdükleriyle aynı alanlara sahiptir (cls = 0,
     key = "bg@<oturum>"), yani load_crop / build_xy bunları doğrudan okuyabilir.
-    Aynı oturumun negatifleri aynı key'i taşır, bu yüzden levha-gruplu CV'de aynı
-    katta kalır (sızıntı olmaz).
+    Aynı oturumun negatifleri aynı key'i taşır. NOT: aynı rotanın farklı hava
+    varyantları ayrı oturumdur ve aynı arka planı gösterir; levha-gruplu CV'de
+    bunların aynı katta kalması için regroup_by_route() kullan.
     """
     if isinstance(weather, str):
         weather = [weather]
@@ -250,6 +251,36 @@ def load_negatives(paths, parts, weather=None, blur=None, min_side=None):
                 if min_side is not None and min(r["x2"] - r["x1"], r["y2"] - r["y1"]) < min_side:
                     continue
                 rows.append(r)
+    return rows
+
+
+# --------------------------------------------------------------------------
+# Negatifler için rota bazlı gruplama (arka plan sızıntısını önler)
+# --------------------------------------------------------------------------
+_ROUTE_CACHE = {}
+
+
+def route_of(session, raw_dir=RAW_DIR):
+    """Oturumun rota kimliği: "<harita>_<spawn>" (oturumun meta.json'undan).
+
+    Aynı rotanın bütün hava/blur varyantları aynı kimliği alır (örn. "Town07_18").
+    Spawn numarası haritaya özgü olduğu için haritayı da kimliğe katıyoruz.
+    """
+    k = (str(raw_dir), session)
+    if k not in _ROUTE_CACHE:
+        meta = json.loads((Path(raw_dir) / session / "meta.json").read_text(encoding="utf-8"))
+        _ROUTE_CACHE[k] = f"{meta.get('map')}_{meta.get('spawn')}"
+    return _ROUTE_CACHE[k]
+
+
+def regroup_by_route(rows, raw_dir=RAW_DIR):
+    """Negatif satırların key'ini "bg@<harita>_<spawn>" yapar (satırları yerinde değiştirir).
+
+    Böylece bir rotanın bütün hava varyantlarındaki negatifler çapraz doğrulamada
+    aynı katta kalır; model test ettiği arka planı eğitimde görmüş olmaz.
+    """
+    for r in rows:
+        r["key"] = f"bg@{route_of(r['session'], raw_dir)}"
     return rows
 
 
