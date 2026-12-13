@@ -219,6 +219,40 @@ def load_crop(row, raw_dir=RAW_DIR):
     return img[y1:y2, x1:x2]
 
 
+def load_negatives(paths, parts, weather=None, blur=None, min_side=None):
+    """make_negatives çıktısı CSV'lerden sınıf 0 ("levha değil") satırlarını okur.
+
+    parts   : ["train"], ["val"] ya da ["train", "val"] (test negatifi üretilmez)
+    weather : örn. "ClearNoon" ya da ["ClearNoon", "CloudyNoon"]  (None: hepsi)
+    blur    : örn. 0 ya da 0.45                                    (None: hepsi)
+    min_side: kutunun kısa kenarı bundan küçük olanları at (piksel)
+
+    Dönen satırlar select()'in döndürdükleriyle aynı alanlara sahiptir (cls = 0,
+    key = "bg@<oturum>"), yani load_crop / build_xy bunları doğrudan okuyabilir.
+    Aynı oturumun negatifleri aynı key'i taşır, bu yüzden levha-gruplu CV'de aynı
+    katta kalır (sızıntı olmaz).
+    """
+    if isinstance(weather, str):
+        weather = [weather]
+    rows = []
+    for path in paths:
+        with open(path, newline="", encoding="utf-8") as f:
+            for r in csv.DictReader(f):
+                if r["part"] not in parts:
+                    continue
+                if weather and r["weather"] not in weather:
+                    continue
+                r["blur"] = float(r["blur"])
+                if blur is not None and abs(r["blur"] - float(blur)) > 1e-9:
+                    continue
+                for k in ("x1", "y1", "x2", "y2", "cls"):
+                    r[k] = int(r[k])
+                if min_side is not None and min(r["x2"] - r["x1"], r["y2"] - r["y1"]) < min_side:
+                    continue
+                rows.append(r)
+    return rows
+
+
 # --------------------------------------------------------------------------
 # Komut satırı
 # --------------------------------------------------------------------------

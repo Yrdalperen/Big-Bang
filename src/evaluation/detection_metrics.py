@@ -12,6 +12,32 @@ def iou(a, b):
     union = area_a + area_b - inter
     return inter / union if union > 0 else 0.0
 
+def containment(a, b):
+    """Kesişim / KÜÇÜK kutunun alanı: 0 = hiç değmiyor, 1 = küçük kutu büyüğün tamamen içinde.
+    IoU'dan farkı: büyük bir kutunun içindeki küçük kutuda IoU küçük çıkar, bu ölçü 1 çıkar."""
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    small = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return ix * iy / small if small > 0 else 0.0
+
+
+NMS_IOU = 0.5        # bu kadar örtüşen iki kutu "aynı nesne" sayılır
+NMS_CONTAIN = 0.7    # ya da küçük kutunun en az bu kadarı büyüğün içindeyse
+
+
+def nms(boxes, scores, iou_thr=NMS_IOU, contain_thr=NMS_CONTAIN):
+    """Non-Maximum Suppression: örtüşen kutulardan en yüksek skorluyu tutar.
+    Kutular skora göre büyükten küçüğe gezilir; daha önce tutulan bir kutuyla
+    (IoU >= iou_thr ya da içerme >= contain_thr) örtüşen kutu atılır.
+    Sınıfa bakmaz: aynı yerde iki farklı levha olamaz.
+    Dönüş: tutulan kutuların indeksleri (skor sırasıyla)."""
+    order = sorted(range(len(boxes)), key=lambda i: -scores[i])
+    keep = []
+    for i in order:
+        if all(iou(boxes[i], boxes[k]) < iou_thr and containment(boxes[i], boxes[k]) < contain_thr
+               for k in keep):
+            keep.append(i)
+    return keep
 
 def match_boxes(gt_boxes, det_boxes, thr=0.5):
     """Etiket ve tespit kutularını birebir eşleştirir (en yüksek IoU önce).
