@@ -583,13 +583,23 @@ def run_current(set_keys):
     step_table(set_keys, [("bugünkü JSON", f0)], ["train", "val"])
 
 
-def speed(set_key, step, rois, parallel_ab=False, msers=()):
+def speed(set_key, step, rois, parallel_ab=False, msers=(), options=False):
     """Seçeneklerin detect() süresi: AYNI karelerde, AYNI programda (ortam hepsini eşit etkilesin).
     rois: ROI seçenekleri ("yok" = ROI kapalı). parallel_ab: aday üretimi seri / paralel (geri kalan JSON).
+    options: aday azaltma anahtarları kapalı / birleşim 1 / 2 / 3 (REDUCTION_COMBOS); renk maskesinin
+    gerçek maliyeti 1 ile 3'ün farkında görülür (ikisinde de büyük kutu kuralı var, 1'de renk de var).
     İçinde test levhası olan kareler kullanılmaz (etiket sadece bunu ayırmak için okunur). Her karede
     seçenekler dönüşümlü sırayla çalışır (sıra etkisi olmasın)."""
     base = load_config()
-    if parallel_ab:
+    if options:
+        variants = [("kapalı", base)]
+        for name, keys in REDUCTION_COMBOS.items():
+            c = copy.deepcopy(base)
+            for k in keys:
+                c["filters"][k]["enabled"] = True
+            variants.append((name, c))
+        rois = []
+    elif parallel_ab:
         variants = [("seri", dict(base, parallel=False)), ("paralel", dict(base, parallel=True))]
         rois = []
     elif msers:
@@ -1416,6 +1426,75 @@ def verify(set_keys, n_spread, n_crowded):
     return same == total
 
 
+REDUCTION_COMBOS = {"1": ("dedupe_larger", "sign_color"),
+                    "2": ("dedupe_larger", "sign_color", "containment"),
+                    "3": ("dedupe_larger",)}
+
+
+def verify_options(set_keys, n_spread, n_crowded):
+    """Aday azaltma anahtarları (detect.py h-j) AÇIKKEN gerçek karede detect() = ölçümdeki kural mı?
+    Ölçülen ve val'de kontrol edilen üç birleşim (REDUCTION_COMBOS). Beklenen sonuç kayıttan ve bu betiğin
+    KENDİ fonksiyonlarıyla (size_dedupe_variant, sign_mask, contain_remove; option-loss'un kullandıkları)
+    hesaplanır, detect.py'nin yeni kodu kullanılmaz: iki ayrı uygulama karşılaştırılır.
+    Kareler verify ile aynı: her setten n_spread aralıklı + en kalabalık n_crowded."""
+    cfg0 = load_config()
+    f0 = cfg0["filters"]
+    gi30 = GROUPS.index("hiz_30")
+    same = total = 0
+    for name, keys in REDUCTION_COMBOS.items():
+        cfg = copy.deepcopy(cfg0)
+        for k in keys:
+            cfg["filters"][k]["enabled"] = True
+        fl = cfg["filters"]
+        if fl["sign_color"]["groups"] != ["hiz_30"] or list(fl["sign_color"]["white"]) != [40, 90]:
+            raise SystemExit("verify-options ölçülen renk tanımını (30 grubu, beyaz 40,90) bekliyor.")
+        n_same = n_total = n_boxes = n_today = 0
+        for key in set_keys:
+            d = np.load(CACHE_DIR / f"{key}.npz")
+            start, cand, area = d["start"], d["cand"], d["area"]
+            if int(d["min_side"]) != f0["min_side"]:
+                raise SystemExit(f"Kayıt min_side {int(d['min_side'])} ile alınmış, JSON'da {f0['min_side']}: kaydı yenileyin.")
+            if roi_key(json.loads(str(d["roi"])) if "roi" in d else None) != roi_key(cfg0["preprocess"]["roi"]):
+                raise SystemExit(f"{key}: kayıttaki ROI JSON'dakiyle aynı değil: doğru kayıt klasörünü verin (--cache-dir).")
+            today = mask_fn(key, f0, f0["dedupe_iou"])(start, cand, area)
+            base = size_dedupe_variant(fl["dedupe_larger"]["iou"], "buyuk", f0)(key)(start, cand, area)
+            counts = np.diff(start)
+            top = list(np.argsort(counts)[-n_crowded:]) if n_crowded else []
+            for i in list(np.linspace(0, len(counts) - 1, n_spread).astype(int)) + top:
+                sess, stem = str(d["frames"][i]).split("/")
+                img = read_image(RAW_DIR / sess / "rgb" / f"{stem}.jpg", cv2.IMREAD_COLOR)
+                s, e = start[i], start[i + 1]
+                b, g = cand[s:e, 1:], cand[s:e, 0]
+                keep = base[s:e].copy()
+                if "sign_color" in keys:
+                    hsv_full = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+                    rx1, ry1, rx2, ry2 = roi_bounds(hsv_full.shape, cfg0["preprocess"]["roi"])
+                    hsv = hsv_full[ry1:ry2, rx1:rx2]
+                    bb = b.astype(np.int64) - np.array([rx1, ry1, rx1, ry1])
+                    h, w = hsv.shape[:2]
+                    x1, y1 = np.clip(bb[:, 0], 0, w), np.clip(bb[:, 1], 0, h)
+                    x2, y2 = np.clip(bb[:, 2], 0, w), np.clip(bb[:, 3], 0, h)
+                    ii = cv2.integral(sign_mask(hsv, ("renk",), cfg0).astype(np.uint8))
+                    r = (ii[y2, x2] - ii[y1, x2] - ii[y2, x1] + ii[y1, x1]) / np.maximum((x2 - x1) * (y2 - y1), 1)
+                    keep &= ~((g == gi30) & (r < fl["sign_color"]["min_ratio"]))
+                if "containment" in keys and keep.sum() > 1:
+                    keep &= ~contain_remove(b, g, keep, fl["containment"]["ratio"], "inner")
+                expected = sorted(map(tuple, b[keep].tolist()))
+                got = sorted(map(tuple, detect(img, cfg)))
+                n_same += expected == got
+                n_total += 1
+                n_boxes += len(expected)
+                n_today += int(today[s:e].sum())
+                if expected != got:
+                    print(f"  FARKLI: birleşim {name} {key} {sess}/{stem}  ölçüm {len(expected)}  detect {len(got)}")
+        print(f"  birleşim {name} ({' + '.join(keys)}): {n_same}/{n_total} kare aynı  "
+              f"(bu karelerde aday: bugünkü ayar {n_today} -> birleşim {n_boxes})", flush=True)
+        same += n_same
+        total += n_total
+    print(f"\nAYNI: {same}/{total} kare  (anahtarlar açıkken gerçek detect() = ölçümdeki kural)")
+    return same == total
+
+
 def main(argv=None):
     global CACHE_DIR                                   # --cache-dir ile değişir (bütün komutlar bunu kullanır)
     p = argparse.ArgumentParser(description="Aday filtreleri: kayıt, etiketler, puanlama, istatistik, filtreler")
@@ -1471,6 +1550,7 @@ def main(argv=None):
     sp.add_argument("--rois", nargs="+", default=[], help="AD:x_min,x_max,y_min,y_max (ör. A:0,1,0.216667,1)")
     sp.add_argument("--parallel-ab", action="store_true", help="aday üretimi seri / paralel karşılaştırması")
     sp.add_argument("--msers", nargs="+", default=[], help="MSER seçenekleri AD:delta,min_area,max_area,scale")
+    sp.add_argument("--options", action="store_true", help="aday azaltma anahtarları: kapalı / 1 / 2 / 3")
     pa = sub.add_parser("parts", help="detect() parçalarının süresi + iş parçacıklarıyla aday üretimi denemesi")
     pa.add_argument("--set", default="ClearNoon_b0")
     pa.add_argument("--step", type=int, default=10)
@@ -1510,6 +1590,10 @@ def main(argv=None):
     vf.add_argument("--sets", nargs="+", default=None)
     vf.add_argument("--spread", type=int, default=12, help="set başına aralıklı kare sayısı")
     vf.add_argument("--crowded", type=int, default=2, help="set başına en kalabalık kare sayısı")
+    vo = sub.add_parser("verify-options", help="aday azaltma anahtarları açıkken detect() = ölçümdeki kural mı? (3 birleşim)")
+    vo.add_argument("--sets", nargs="+", default=None)
+    vo.add_argument("--spread", type=int, default=12, help="set başına aralıklı kare sayısı")
+    vo.add_argument("--crowded", type=int, default=2, help="set başına en kalabalık kare sayısı")
     a = p.parse_args(argv)
     RULE["min_side"], RULE["match_iou"] = a.min_side, a.match_iou
     CACHE_DIR = Path(a.cache_dir)
@@ -1543,7 +1627,7 @@ def main(argv=None):
     elif a.cmd == "current":
         run_current(a.sets or all_sets())
     elif a.cmd == "speed":
-        speed(a.set, a.step, a.rois, a.parallel_ab, a.msers)
+        speed(a.set, a.step, a.rois, a.parallel_ab, a.msers, a.options)
     elif a.cmd == "parts":
         part_times(a.set, a.step)
     elif a.cmd == "job-times":
@@ -1577,6 +1661,9 @@ def main(argv=None):
         variant_summary()
     elif a.cmd == "verify":
         if not verify(a.sets or all_sets(), a.spread, a.crowded):
+            sys.exit(1)
+    elif a.cmd == "verify-options":
+        if not verify_options(a.sets or all_sets(), a.spread, a.crowded):
             sys.exit(1)
 
 

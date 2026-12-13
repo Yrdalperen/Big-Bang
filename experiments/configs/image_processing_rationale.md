@@ -644,6 +644,11 @@ Hiçbir seçenek yeni görünüm kazandırmadı (kazanılan hep 0). Kontrol sat�
 
 Bu yüzden aday başına gerçek maliyet artık daha düşük. Kesin kazancı ancak uçtan uca ölçüm gösterir.
 
+**Maliyet iki yolla ölçüldü.** Denemelerde (aşağıdaki tek tek ve birleşim tabloları) her seçeneğin süresi kayıt
+üzerinde, ayrı bir adım olarak ölçüldü. Seçilen üç birleşim için ise anahtarlar `detect()`'e eklendikten sonra gerçek
+`detect()` süresi ölçüldü (`speed --options`): renk maskesi orada aday işlerinin yanında ayrı bir iş olarak, MSER
+ile aynı anda çalıştığı için çok daha ucuz. Seçim tablolarındaki net kazanç bu ikinci ölçümle hesaplandı.
+
 **Karar kuralı (sonuçlardan önce yazıldı):**
 - Train'de kayıpsız seçenekler arasından en çok aday atan seçilir.
 - Kayıpsız seçenek yoksa kayıplılar tabloya yazılır ve seçimi Kaan yapar.
@@ -731,8 +736,9 @@ S ≤ s_max ve V ≥ v_min olan pikseldir. İki tanım denendi:
 mavi için JSON'daki `color_masks` eşikleri kullanıldı. Kutu içinde levha rengindeki piksellerin oranı eşiğin
 altındaysa aday atılır.
 
-Maliyet `cv2.inRange` ile yalnız ROI'de ölçüldü (Kaan'ın bilgisayarı). İlk numpy + tam kare ölçümünde 5,61 ms
-çıkmıştı; maske birebir aynı.
+Bu tablodaki maliyet kayıt üzerinde, ayrı bir adım olarak, `cv2.inRange` ile yalnız ROI'de ölçüldü (Kaan'ın
+bilgisayarı; ilk numpy + tam kare ölçümünde 5,61 ms çıkmıştı, maske birebir aynı). `detect()` içinde paralel iş
+olarak gerçek maliyet ~0,6–0,8 ms (bkz. "Seçim ve val kontrolü"); yani bu tablodaki netler olduğundan düşük.
 
 | Eşik | Karede aday | Kalabalık | Görünüm kaybı | Levha kaybı | Net (maliyet 3,18 ms) |
 |---|---|---|---|---|---|
@@ -792,9 +798,10 @@ Kayıplar toplanmıyor, kısmen üst üste biniyor.
 **Büyük kutu 0.9 + renk 0,005.**
 - Aynı birleşim, ama renk eşiği çok düşük: yalnızca neredeyse hiç levha rengi olmayan kutular atılıyor.
 - Kayıp 2 görünüm (büyük kutu 1 + renk 1).
-- Renk adımı yalnızca 30,9 aday daha atıyor. Bunun kazancı ~2,0 ms (HESAP) ve renk maliyetinin (3,18 ms)
-  altında. Bu yüzden ortalama karede net kazanç (1,4 ms) büyük kutu 0.9'un tek başına sağladığından (2,6 ms)
-  düşük.
+- Renk adımı yalnızca 30,9 aday daha atıyor; bunun kazancı ~2,0 ms (HESAP). Kayıt üzerindeki ayrı ölçümde renk
+  maliyeti (3,18 ms) bunu aştığı için net kazanç (1,4 ms) büyük kutu 0.9'un tek başına sağladığından (2,6 ms) düşük
+  çıktı. `detect()` içindeki gerçek maliyetle (~0,7 ms) renk adımı bu eşikte de küçük bir kazanç bırakır (~1,3 ms,
+  HESAP); ama 0,1 eşiği aynı maliyetle çok daha fazla aday atıyor.
 
 **Büyük kutu 0.9 + renk 0,1 + iç içe A-0,5.**
 - İlk birleşimden sonra, aynı gruptaki kutulardan biri diğerinin içindeyse ve alanı dışındakinin en az yarısıysa
@@ -845,8 +852,8 @@ Val'e bu seçimden sonra **bir kez** bakıldı. Geçme eşikleri val'e bakmadan 
 
 | Seçenek | Karede aday | Kalabalık | Net ort. / kalab. | Görünüm kaybı train / val | Levha kaybı train / val | Kare başına bulma train / val |
 |---|---|---|---|---|---|---|
-| Büyük kutu 0.9 + renk 0,1 | 165,9 → 66,7 (−%59,8; −99,2) | 292,2 → 104,1 (−%64,4; −188,1) | 2,0–3,2 / 7,7–8,9 ms | 8 (%0,15) / 3 (%0,22) | 0 / 1 | %95,55 / %97,60 |
-| + iç içe A-0,5 | 165,9 → 49,2 (−%70,3; −116,7) | 292,2 → 73,0 (−%75,0; −219,2) | 3,0–4,2 / 9,5–10,8 ms | 144 (%2,70) / 20 (%1,44) | 2 / 1 | %93,11 / %96,40 |
+| Büyük kutu 0.9 + renk 0,1 | 165,9 → 66,7 (−%59,8; −99,2) | 292,2 → 104,1 (−%64,4; −188,1) | ~5,6 / ~11,3 ms | 8 (%0,15) / 3 (%0,22) | 0 / 1 | %95,55 / %97,60 |
+| + iç içe A-0,5 | 165,9 → 49,2 (−%70,3; −116,7) | 292,2 → 73,0 (−%75,0; −219,2) | ~6,7 / ~13,2 ms | 144 (%2,70) / 20 (%1,44) | 2 / 1 | %93,11 / %96,40 |
 | Büyük kutu 0.9 tek başına | 165,9 → 125,6 (−%24,3; −40,3) | 292,2 → 217,6 (−%25,5; −74,6) | 2,6 / 4,8 ms | 1 (%0,02) / 2 (%0,14) | 0 / 0 | %95,68 / %97,67 |
 | *Bugünkü ayar* | 165,9 | 292,2 | — | — | — | %95,69 / %97,81 |
 
@@ -854,7 +861,22 @@ Notlar:
 - Aday sayısı ve ms train ve val diye ayrılmıyor; test levhası olmayan bütün karelerde ölçülüyor.
 - Val'de 1.416 görünüm ve en az bir kez bulunan 292 levha var.
 - Val oranları train'den yüksek, çünkü val'in başlangıç oranı daha yüksek. Karşılaştırılması gereken şey düşüş.
-- **Net neden aralık:** renk maliyeti iki çalıştırmada 3,18 ms ve 4,37 ms çıktı (aynı kod, aynı makine).
+- **Net kazanç (HESAP):** kazanç (aday farkı × 0,064 ms, üst sınır) − `detect()` içinde ölçülen maliyet.
+  Maliyet `speed --options` ile ölçüldü: Kaan'ın bilgisayarı, ClearNoon b0 ve WetNoon b0, 10 karede bir 422 kare,
+  dört durum aynı programda dönüşümlü, her set iki kez. Kalabalık karelerde maliyet ayrıca ölçülmedi, ortalama
+  kullanıldı.
+
+| Set / çalıştırma | Kapalı | 1 | 2 | 3 | Renk (1 − 3) | İç içe (2 − 1) | Büyük kutu (3 − kapalı) |
+|---|---|---|---|---|---|---|---|
+| ClearNoon b0, 1. | 26,4 | 27,2 | 27,1 | 26,4 | +0,8 | −0,1 | 0,0 |
+| WetNoon b0, 1. | 27,5 | 28,1 | 28,4 | 27,5 | +0,6 | +0,3 | 0,0 |
+| ClearNoon b0, 2. | 29,0 | 29,7 | 29,8 | 29,1 | +0,6 | +0,1 | +0,1 |
+| WetNoon b0, 2. | 28,0 | 28,8 | 29,0 | 28,1 | +0,7 | +0,2 | +0,1 |
+
+  `detect()` ortalama süresi (ms, ÖLÇÜM). Renk maskesi ~0,6–0,8 ms, iç içe ~0–0,3 ms, büyük kutu ~0. Mutlak
+  süreler çalıştırmalar arasında ~2,5 ms kaydı (bilgisayarın o anki durumu); aynı programdaki farklar sabit kaldı.
+  p95 farkları daha oynak (renk −0,2 … +1,8 ms). Kayıt üzerinde ayrı bir adım olarak ölçüldüğünde renk maliyeti
+  3,18–4,37 ms çıkmıştı.
 - **Val'deki levha kaybı:** 1. ve 2. seçenekte kaybolan levha aynı. ClearSunset Town07 oturumundaki bir 30
   levhası. Büyük kutu 0.9 tek başına bu levhayı kaybetmiyor; kaybı renk filtresi yapıyor. Bu yüzden 1. seçenek
   için "sıfır levha kaybı" değil, **"train'de 0, val'de 1"** yazıyoruz.
@@ -903,14 +925,14 @@ Notlar:
 
 | | Karede aday | Kalabalık | Net ort. / kalab. | Görünüm kaybı train / val | Levha kaybı train / val | Renge bağlı mı |
 |---|---|---|---|---|---|---|
-| Büyük kutu 0.9 + renk 0,1 | 66,7 | 104,1 | 2,0–3,2 / 7,7–8,9 ms | 8 / 3 | 0 / 1 | Evet |
+| Büyük kutu 0.9 + renk 0,1 | 66,7 | 104,1 | ~5,6 / ~11,3 ms | 8 / 3 | 0 / 1 | Evet |
 | Büyük kutu 0.9 tek başına | 125,6 | 217,6 | 2,6 / 4,8 ms | 1 / 2 | 0 / 0 | **Hayır** |
 
 - Train'de ve val'de sıfır levha kaybıyla geçen tek seçenek. Maliyeti yok.
 - Kapıyla örtüşmüyor: yalnızca neredeyse aynı kutunun kopyalarını siliyor. Bugün kapı aynı kutuyu 2–3 kez
   değerlendiriyor.
-- Ama adayları yalnızca %24 azaltıyor. Kalabalık karelerde renk filtresinin katkısı olmadan kazanç daha küçük
-  (4,8 ms'ye karşı 7,7–8,9 ms).
+- Ama adayları yalnızca %24 azaltıyor. Renk filtresinin katkısı olmadan kazanç daha küçük (HESAP: ortalama 2,6'ya
+  karşı ~5,6 ms, kalabalık karelerde 4,8'e karşı ~11,3 ms).
 - **Ne zaman seçilir:** ana seçenek de 2. seçenek de yapılamazsa. Örneğin renk filtresi uçtan uca
   kazandırmazsa ikisi birden düşer ve bu seçilir.
 
@@ -920,8 +942,9 @@ Notlar:
 3. RF "levha değil" diye ≥ 0,5 eminse aday HOG'a gitmiyor.
 
 `color.py`'de şöyle yazıyor: "hiz_30'u S ve V histogramları tanır". Yani kapı renge ve beyazlığa zaten bakıyor.
-Renk filtremizin attığı adayları kapı da atıyorsa kazanç HOG değil, yalnızca kesit + HSV + RF payı olur. O zaman
-renk maliyeti (3,18–4,37 ms) kazancı yiyebilir.
+Renk filtremizin attığı adayları kapı da atıyorsa kazanç HOG değil, yalnızca kesit + HSV + RF payı olur; yani
+hesaplanan kazanç olduğundan büyük görünür. Renk maskesinin `detect()` içindeki maliyeti küçük (~0,6–0,8 ms), ama
+kalan kazancın ne kadar olduğu ancak ölçümle görülür.
 
 Büyük kutu kuralında böyle bir örtüşme yok. Örtüşme oranı kapı modeliyle, kesin kazanç ise hedef makinede kapı
 açıkken açık/kapalı ölçümle görülecek.
@@ -937,15 +960,48 @@ açıkken açık/kapalı ölçümle görülecek.
 - Deneme sayısı arttıkça train'e uyma riski artıyor. Bu yüzden val'e bir kez bakıldı ve son sözü uçtan uca
   ölçüm söyleyecek.
 
-**Değişen kod:** yalnızca `experiments/scripts/measure_filters.py`. Eklenen komutlar `candidate-counts`,
-`option-loss`, `white-dist`. `detect.py` ve JSON değişmedi. Seçilen seçenekler varsayılanı kapalı anahtarlar
-olarak ayrıca eklenecek.
+**Anahtarlar (varsayılan KAPALI).** `detect.py` ve JSON'a üç anahtar eklendi. Kapalıyken çıktı önceki ayarla
+birebir aynı (`verify`). JSON'daki hali (`experiments/configs/image_processing.json`, `filters` altında):
+
+```
+"dedupe_larger": {"enabled": false, "iou": 0.9},
+"sign_color": {"enabled": false, "groups": ["hiz_30"], "min_ratio": 0.1, "white": [40, 90]},
+"containment": {"enabled": false, "ratio": 0.5}
+```
+
+| Anahtar | Ne yapar |
+|---|---|
+| `dedupe_larger` | Grup içi tekrar silmede örtüşenlerden (IoU ≥ 0,9) sırada önce gelen değil büyük kutu kalır |
+| `sign_color` | 30 grubunda kutu içindeki levha rengi (beyaz S ≤ 40, V ≥ 90 / kırmızı / mavi) oranı 0,1'in altındaki aday atılır |
+| `containment` | Aynı grupta bir kutu diğerinin tamamen içindeyse ve iç alan / dış alan ≥ 0,5 ise içteki kutu atılır |
+
+**Ölçülen ve val'de kontrol edilen yalnızca şu üç birleşim; başka birleşimler ölçülmedi.** Açmak için JSON'da
+`enabled` değerleri `true` yapılır, ya da JSON değiştirilmeden ayarın bir kopyası verilir
+(`experiments/scripts/detect_variants.py`'deki gibi):
+
+| Sıra | Rolü | Açılacak JSON yolları | Karede aday | Levha kaybı train / val |
+|---|---|---|---|---|
+| 1 | Ana öneri | `filters.dedupe_larger.enabled`, `filters.sign_color.enabled` | 165,9 → 66,7 | 0 / 1 |
+| 2 | Yedek | 1'dekiler + `filters.containment.enabled` | → 49,2 | 2 / 1 |
+| 3 | Renge bağlı olmayan son seçenek | `filters.dedupe_larger.enabled` | → 125,6 | 0 / 0 |
+
+Ayrıntılı sonuçlar ve net kazanç yukarıdaki train/val tablosunda.
+
+- `verify-options`: bu üç birleşim açıkken gerçek `detect()` ölçümdeki kuralla (ölçüm betiğinin kendi
+  fonksiyonlarıyla, kayıttan) birebir aynı sonucu veriyor mu? Kaan'ın bilgisayarında 252/252 kare aynı
+  (84 kare × 3 birleşim; bu karelerde aday 15.600 → 6.723 / 4.963 / 11.363).
+- `sign_color` açıkken renk maskesi `detect()` içinde, aday işlerinin yanında ayrı bir iş olarak hesaplanır
+  (`parallel: true` iken aynı anda). `apply_filters()` doğrudan çağrılırsa renk tablosu (`color`) verilmelidir;
+  verilmezse hata verir. `detect()` bunu kendisi yapar.
+- Renk maskesinin `detect()` süresine etkisi: ~0,6–0,8 ms (Kaan'ın bilgisayarı, `speed --options`; tablo
+  "Seçim ve val kontrolü" notlarında). İç içe ~0–0,3 ms, büyük kutu ~0.
 
 **Bilinen durum:**
 - Ölçümler 2 haritada (Town07, Town15), 6 hava setinde yapıldı. Trafik ve gece yok. Renk eşikleri farklı
   ışıkta kayabilir.
-- Renk maliyeti çalıştırmadan çalıştırmaya oynuyor (3,18–4,37 ms). `detect()` içinde kırmızı ve mavi maskeler
-  zaten hesaplanıyor; yeniden kullanılırsa maliyet düşebilir (ölçülmedi).
+- Renk maliyeti Kaan'ın bilgisayarında (28 mantıksal çekirdek) ölçüldü. Renk maskesi ayrı bir iş olarak MSER ile
+  aynı anda çalışıyor; daha az çekirdekli bilgisayarda ya da CARLA ile aynı anda çalışırken etkisi farklı olabilir
+  (ölçülmedi).
 - 30 grubunda renk zayıf bir ipucu. Bunun işaretleri:
   - 30 levhasının halkası ince, Dur'un beyaz yazısı ince;
   - renk oranı 0,002 olan tek bir 30 levhası var;
@@ -1066,6 +1122,9 @@ python -u experiments/scripts/measure_filters.py option-loss --dedupe-ious 0.97 
 python -u experiments/scripts/measure_filters.py option-loss --dedupe-ious 0.97 --color 0.005 0.1 --combo "icRenk05:ic_renk=0.5;ic_esik=0.1" "icRenk025:ic_renk=0.25;ic_esik=0.1" "buyuk09_renk01:buyuk=0.9;renk=0.1" "buyuk09_renk0005:buyuk=0.9;renk=0.005" "buyuk09_renk01_ic05:buyuk=0.9;renk=0.1;ic=0.5"
 python -u experiments/scripts/measure_filters.py option-loss --keep-larger 0.9 --combo "buyuk09_renk01:buyuk=0.9;renk=0.1" "buyuk09_renk01_ic05:buyuk=0.9;renk=0.1;ic=0.5" --show-val
 python experiments/scripts/measure_filters.py verify
+python experiments/scripts/measure_filters.py verify-options
+python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --options
+python experiments/scripts/measure_filters.py speed --set WetNoon_b0 --step 10 --options
 ```
 `--show-val` yalnızca seçimden sonraki son kontrol içindir; keşifte val gösterilmez.
 Yokuş benzetimleri ve görünüm görünüm karşılaştırma ayrı analiz betikleriyle yapıldı (repoda değil).

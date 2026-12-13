@@ -14,9 +14,10 @@ import cv2
 import numpy as np
 
 from src.image_processing.config import load_config
-from src.image_processing.detect import (GROUPS, FrameSizeError, apply_filters, dedupe_mask, detect,
-                                         detect_unfiltered, filter_min_side, generate_candidates,
-                                         position_mask, shape_mask)
+from src.image_processing.detect import (GROUPS, FrameSizeError, apply_filters, containment_mask, dedupe_frame,
+                                         dedupe_larger_mask, dedupe_mask, detect, detect_unfiltered,
+                                         filter_min_side, generate_candidates, position_mask, shape_mask,
+                                         sign_color_ratio, sign_color_table)
 from src.image_processing.masks import (blue_candidates, blue_mask, group_boxes, hiz30_candidates,
                                         mser_candidates, mser_hybrid_jobs, red_candidates, red_mask)
 from src.image_processing.preprocess import prepare, roi_bounds, shift_boxes
@@ -506,6 +507,91 @@ class TestHybridMser(unittest.TestCase):
         cfg["hiz_30_candidates"]["mser"].update(scale=0.5, full_band=dict(self.BAND, frame_size=[1280, 720]))
         with self.assertRaises(FrameSizeError):
             generate_candidates(canvas(), cfg)
+
+
+class TestCandidateReduction(unittest.TestCase):
+    """Aday azaltma anahtarları (h-j): varsayılan kapalı; açıkken ölçülen kural gibi çalışıyor mu?
+    Ölçülen ve val'de kontrol edilen birleşimler: 1) dedupe_larger + sign_color, 2) 1 + containment,
+    3) dedupe_larger tek başına. Gerçek karelerde ölçümle birebir aynılık: measure_filters.py verify-options."""
+
+    COMBOS = {"1": ("dedupe_larger", "sign_color"),
+              "2": ("dedupe_larger", "sign_color", "containment"),
+              "3": ("dedupe_larger",)}
+
+    @staticmethod
+    def cfg(*enabled):
+        cfg = cfg_synthetic()
+        for k in enabled:
+            cfg["filters"][k]["enabled"] = True
+        return cfg
+
+    def test_keys_exist_and_disabled(self):
+        f = load_config()["filters"]
+        for k in ("dedupe_larger", "sign_color", "containment"):
+            self.assertIn(k, f)
+            self.assertFalse(f[k]["enabled"])
+
+    def test_dedupe_larger_keeps_larger(self):
+        # IoU 1600 / 1764 = 0,907 >= 0,9: bugünkü kural ilkini (küçük), yeni kural büyüğü tutar
+        boxes = [[10, 10, 50, 50], [10, 10, 52, 52]]
+        self.assertEqual(dedupe_mask(boxes, 0.9).tolist(), [True, False])
+        self.assertEqual(dedupe_larger_mask(boxes, 0.9).tolist(), [False, True])
+        self.assertEqual(dedupe_larger_mask(boxes, 0.95).tolist(), [True, True])     # eşiğin altında: ikisi de kalır
+
+    def test_dedupe_frame_switch(self):
+        boxes = np.array([[10, 10, 50, 50], [10, 10, 52, 52]])
+        gids, keep = np.array([2, 2]), np.array([True, True])
+        f_off = self.cfg()["filters"]
+        f_on = self.cfg("dedupe_larger")["filters"]
+        self.assertEqual(dedupe_frame(gids, boxes, keep, f_off).tolist(), [True, True])    # 0,97: tekrar değil
+        self.assertEqual(dedupe_frame(gids, boxes, keep, f_on).tolist(), [False, True])
+
+    def test_containment(self):
+        # iç alan / dış alan: 0,64 >= 0,5 -> içteki atılır; 0,04 < 0,5 -> kalır; başka gruptaki kutuya bakılmaz
+        boxes = np.array([[0, 0, 100, 100], [10, 10, 90, 90], [40, 40, 60, 60], [10, 10, 90, 90]])
+        gids = np.array([2, 2, 2, 0])
+        rm = containment_mask(boxes, gids, np.ones(4, bool), 0.5)
+        self.assertEqual(rm.tolist(), [False, True, False, False])
+        rm = containment_mask(boxes, gids, np.array([False, True, True, True]), 0.5)    # dış kutu zaten atılmış
+        self.assertEqual(rm.tolist(), [False, False, False, False])
+
+    def test_sign_color_ratio(self):
+        img = canvas(200, 100)
+        img[:, :] = (60, 60, 60)                               # koyu gri: V 60 < 90, levha rengi değil
+        img[:, 100:150] = WHITE                                # beyaz
+        img[:, 150:] = RED                                     # kırmızı
+        cfg = self.cfg("sign_color")
+        color = (sign_color_table(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), cfg), (0, 0))
+        r = sign_color_ratio(color, [[10, 10, 50, 50], [110, 10, 140, 50], [160, 10, 190, 50], [80, 10, 120, 50]])
+        np.testing.assert_allclose(r, [0.0, 1.0, 1.0, 0.5])
+        # offset: kutular tam kare koordinatında, tablo ROI'nin (ör. üstten 20 px kırpılmış) koordinatında
+        color2 = (color[0], (0, 20))
+        np.testing.assert_allclose(sign_color_ratio(color2, [[110, 30, 140, 70]]), [1.0])
+
+    def test_sign_color_only_listed_groups(self):
+        img = canvas(320, 240)
+        img[:, :] = (60, 60, 60)
+        img[:, 200:] = WHITE
+        cfg = self.cfg("sign_color")
+        color = (sign_color_table(cv2.cvtColor(img, cv2.COLOR_BGR2HSV), cfg), (0, 0))
+        groups = {"red": {"boxes": [[20, 20, 80, 80]], "areas": [3600]},            # gri üstünde ama kırmızı grup
+                  "blue": {"boxes": [], "areas": []},
+                  "hiz_30": {"boxes": [[20, 100, 80, 200], [220, 100, 280, 200]], "areas": [6000, 6000]}}
+        out = apply_filters(groups, cfg, img.shape, color)
+        self.assertEqual(out, [[20, 20, 80, 80], [220, 100, 280, 200]])          # gri 30 adayı atıldı
+        with self.assertRaises(ValueError):
+            apply_filters(groups, cfg, img.shape)                                   # tablo verilmeden açık olamaz
+
+    def test_combos_run_and_parallel_same(self):
+        img = TestParallel.scene()
+        self.assertTrue(detect(img, self.cfg()))                   # boş karşılaştırma olmasın
+        for name, keys in self.COMBOS.items():
+            with self.subTest(birlesim=name):
+                seri, paralel = self.cfg(*keys), self.cfg(*keys)
+                seri["parallel"], paralel["parallel"] = False, True
+                a, b = detect(img, seri), detect(img, paralel)
+                self.assertEqual(a, b)
+                self.assertTrue(set(map(tuple, a)) <= set(map(tuple, detect_unfiltered(img, seri))))   # sadece atar
 
 
 if __name__ == "__main__":

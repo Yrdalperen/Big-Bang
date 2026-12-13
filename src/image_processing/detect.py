@@ -25,6 +25,17 @@ Adımlar:
      g) cross_group_dedupe: true ise tekrar kuralı (e) gruplar arasında da uygulanır: aynı kutuyu iki grup
                     bulduysa özellik çıkarma iki kez yapılmasın. Sıra kırmızı, mavi, 30; önce gelen kalır.
      f ve g anahtarları JSON'da yoksa kapalı sayılır (eski ayar dosyalarıyla da çalışsın diye).
+  6) Aday azaltma anahtarları (varsayılan KAPALI; JSON'da yoksa da kapalı)        [ayar: filters]
+     h) dedupe_larger: açıkken grup içi tekrar kuralı (e) değişir: örtüşenlerden (IoU >= iou) sırada önce
+                    gelen değil BÜYÜK kutu kalır (kendi eşiğiyle; dedupe_iou yerine).
+     i) sign_color: açıkken verilen gruplarda (groups) kutu içindeki "levha rengi" pikselleri oranı min_ratio'nun
+                    altındaki aday atılır. Levha rengi = beyaz (S <= white[0], V >= white[1]) ya da kırmızı ya da
+                    mavi (color_masks eşikleri). Renk maskesi aday işleriyle birlikte, ayrı bir iş olarak hesaplanır.
+     j) containment: açıkken aynı grupta bir kutu başka bir kutunun tamamen içindeyse ve iç alan / dış alan >= ratio
+                    ise içteki küçük kutu atılır.
+     Sıra: e/h -> g -> i -> j. ÖLÇÜLEN ve val'de bir kez kontrol edilen yalnızca şu üç birleşim:
+       1) dedupe_larger + sign_color               2) 1 + containment               3) dedupe_larger tek başına
+     Başka birleşimler ölçülmedi. Sonuçlar: image_processing_rationale.md ("Aday azaltma denemeleri").
 
 Kutu biçimi: [x1, y1, x2, y2], piksel, tam sayı; x2 ve y2 kutunun dışındaki ilk piksel.
 Bütün sayılar experiments/configs/image_processing.json dosyasından gelir. Eşiklerin nasıl
@@ -34,6 +45,7 @@ experiments/scripts/measure_filters.py (aynı fonksiyonları kullanır).
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import cv2
 import numpy as np
 
 from src.image_processing.config import load_config
@@ -44,15 +56,21 @@ GROUPS = ("red", "blue", "hiz_30")
 
 
 _pool = None
+_pool_size = 0
 _pool_lock = threading.Lock()
 
 
 def _get_pool(n_workers):
-    """Aday üretimi için iş parçacığı havuzu: programda bir kez kurulur, her karede yeniden kurulmaz."""
-    global _pool
+    """Aday üretimi için iş parçacığı havuzu: programda bir kez kurulur, her karede yeniden kurulmaz.
+    İş sayısı artarsa (ör. renk filtresi açıldı) daha büyük bir havuz kurulur: işler sırada beklemesin."""
+    global _pool, _pool_size
     with _pool_lock:
-        if _pool is None:
+        if _pool is None or _pool_size < n_workers:
+            old = _pool
             _pool = ThreadPoolExecutor(max_workers=n_workers, thread_name_prefix="detect")
+            _pool_size = n_workers
+            if old is not None:
+                old.shutdown(wait=False)
     return _pool
 
 
@@ -69,11 +87,19 @@ def generate_candidates(img_bgr, cfg=None):
     Gruplar ayrı tutulur, çünkü filtre eşikleri her grup için ayrı.
     areas[i] = i. adayın bölge alanı (piksel); doluluk = alan / kutu alanı.
     parallel: true ise işler aynı anda çalışır; sonuç seri çalışmayla birebir aynıdır."""
-    cfg = cfg or load_config()
+    return _generate(img_bgr, cfg or load_config())[0]
+
+
+def _generate(img_bgr, cfg):
+    """generate_candidates + (sign_color açıksa) levha rengi tablosu: (gruplar, renk ya da None).
+    Renk maskesi aday işlerinin yanında ayrı bir iş olarak çalışır (paralelde aynı anda)."""
     check_frame_size(hybrid_band(cfg), img_bgr.shape[1], img_bgr.shape[0],
                      "Karma MSER'in bandı", "hiz_30_candidates.mser.full_band")
     p = prepare(img_bgr, cfg)
     jobs = candidate_jobs(p, cfg)
+    sc = cfg["filters"].get("sign_color")
+    if sc and sc.get("enabled", False):
+        jobs = jobs + [(_COLOR_JOB, lambda: sign_color_table(p["hsv"], cfg))]
     if cfg.get("parallel", False) and len(jobs) > 1:
         pool = _get_pool(len(jobs))
         futures = [(name, pool.submit(job)) for name, job in jobs]
@@ -81,11 +107,42 @@ def generate_candidates(img_bgr, cfg=None):
     else:
         results = [(name, job()) for name, job in jobs]
     groups = {name: ([], []) for name in GROUPS}
-    for name, (boxes, areas) in results:
+    color = None
+    for name, res in results:
+        if name == _COLOR_JOB:
+            color = (res, p["offset"])
+            continue
+        boxes, areas = res
         groups[name][0].extend(boxes)
         groups[name][1].extend(areas)
-    return {name: {"boxes": shift_boxes(boxes, p["offset"]), "areas": list(areas)}
-            for name, (boxes, areas) in groups.items()}
+    return ({name: {"boxes": shift_boxes(boxes, p["offset"]), "areas": list(areas)}
+             for name, (boxes, areas) in groups.items()}, color)
+
+
+_COLOR_JOB = "_sign_color"
+
+
+def sign_color_table(hsv, cfg):
+    """Levha rengi maskesinin toplam tablosu (cv2.integral). Levha rengi = beyaz (S <= white[0], V >= white[1])
+    YA DA kırmızı YA DA mavi (color_masks eşikleri). hsv: prepare()'in (ROI'ye kırpılmış) HSV görüntüsü."""
+    s_max, v_min = cfg["filters"]["sign_color"]["white"]
+    m = cv2.inRange(hsv, (0, 0, v_min), (179, s_max, 255))
+    for name in ("red", "blue"):
+        c = cfg["color_masks"][name]
+        for lo, hi in c["h_ranges"]:
+            m |= cv2.inRange(hsv, (lo, c["s_min"], c["v_min"]), (hi, 255, 255))
+    return cv2.integral((m > 0).astype(np.uint8))
+
+
+def sign_color_ratio(color, boxes):
+    """Kutu içindeki levha rengi piksellerinin oranı. color = (toplam tablo, offset); kutular tam kare koordinatında."""
+    ii, (ox, oy) = color
+    h, w = ii.shape[0] - 1, ii.shape[1] - 1
+    b = np.asarray(boxes, np.int64).reshape(-1, 4) - np.array([ox, oy, ox, oy])
+    x1, y1 = np.clip(b[:, 0], 0, w), np.clip(b[:, 1], 0, h)
+    x2, y2 = np.clip(b[:, 2], 0, w), np.clip(b[:, 3], 0, h)
+    inside = ii[y2, x2] - ii[y1, x2] - ii[y2, x1] + ii[y1, x1]
+    return inside / np.maximum((x2 - x1) * (y2 - y1), 1)
 
 
 # ---------------------------------------------------------------- filtreler
@@ -184,6 +241,38 @@ def dedupe_mask(boxes, thr):
     return ~(m >= thr).any(axis=0)
 
 
+def dedupe_larger_mask(boxes, thr):
+    """Tekrar kuralı, büyük kutuyu tutan hali (h): kutular alana göre büyükten küçüğe dizilir (eşit alanda
+    bugünkü sıra korunur), sonra dedupe_mask: örtüşenlerden (IoU >= thr) büyük olan kalır."""
+    b = np.asarray(boxes, np.float64).reshape(-1, 4)
+    if len(b) < 2:
+        return np.ones(len(b), bool)
+    order = np.argsort(-((b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])), kind="stable")
+    out = np.empty(len(b), bool)
+    out[order] = dedupe_mask(b[order], thr)
+    return out
+
+
+def containment_mask(boxes, gids, keep, ratio):
+    """İç içe kutular (j), aynı grupta: bir kutu başka bir kutunun TAMAMEN içindeyse (kenarlar dahil) ve
+    iç alan / dış alan >= ratio ise içteki küçük kutu atılır. Kararlar aynı anda, keep'teki kutulara göre.
+    Dönüş: atılacaklar maskesi."""
+    boxes = np.asarray(boxes).reshape(-1, 4)
+    gids = np.asarray(gids)
+    out = np.zeros(len(boxes), bool)
+    for gi in np.unique(gids[keep]) if keep.any() else []:
+        ii = np.where(keep & (gids == gi))[0]
+        if len(ii) < 2:
+            continue
+        b = boxes[ii].astype(np.float64)
+        inside = ((b[:, None, 0] >= b[None, :, 0]) & (b[:, None, 1] >= b[None, :, 1]) &
+                  (b[:, None, 2] <= b[None, :, 2]) & (b[:, None, 3] <= b[None, :, 3]))   # [i, j]: i, j'nin içinde
+        ar = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+        rel = inside & (ar[:, None] < ar[None, :]) & (ar[:, None] >= ratio * ar[None, :])
+        out[ii] = rel.any(axis=1)
+    return out
+
+
 def candidate_mask(gids, boxes, areas, f, img_w, img_h):
     """Kareye bağlı olmayan filtreler (a-d grup başına, f ortak). gids[i] = i. adayın grup sırası
     (GROUPS içindeki). Birden çok karenin adayları birlikte verilebilir (ölçüm betiği böyle kullanır)."""
@@ -200,15 +289,17 @@ def candidate_mask(gids, boxes, areas, f, img_w, img_h):
 
 
 def dedupe_frame(gids, boxes, keep, f):
-    """Bir karenin adaylarında tekrar: önce grup içinde (e), sonra açıksa gruplar arasında (g).
-    Adaylar grup sırasıyla (kırmızı, mavi, 30) dizili olmalı. Dönüş: yeni maske."""
+    """Bir karenin adaylarında tekrar: önce grup içinde (e; dedupe_larger açıksa h), sonra açıksa gruplar
+    arasında (g). Adaylar grup sırasıyla (kırmızı, mavi, 30) dizili olmalı. Dönüş: yeni maske."""
     gids = np.asarray(gids)
     boxes = np.asarray(boxes).reshape(-1, 4)
     out = np.asarray(keep, bool).copy()
+    dl = f.get("dedupe_larger")
+    larger = bool(dl and dl.get("enabled", False))
     for gi in range(len(GROUPS)):
         idx = np.where(out & (gids == gi))[0]
         if len(idx) > 1:
-            out[idx] = dedupe_mask(boxes[idx], f["dedupe_iou"])
+            out[idx] = dedupe_larger_mask(boxes[idx], dl["iou"]) if larger else dedupe_mask(boxes[idx], f["dedupe_iou"])
     if f.get("cross_group_dedupe", False):
         idx = np.where(out)[0]
         if len(idx) > 1:
@@ -216,8 +307,9 @@ def dedupe_frame(gids, boxes, keep, f):
     return out
 
 
-def apply_filters(groups, cfg, img_shape):
-    """Filtreleri (a-g) uygular, kalanları tek listede (grup sırasıyla) döndürür."""
+def apply_filters(groups, cfg, img_shape, color=None):
+    """Filtreleri (a-j) uygular, kalanları tek listede (grup sırasıyla) döndürür.
+    color: levha rengi tablosu (sign_color açıksa gerekli; detect() verir)."""
     f = cfg["filters"]
     img_h, img_w = img_shape[:2]
     check_frame_size(f.get("position"), img_w, img_h)     # aday olmasa da: yanlış kamera hemen fark edilsin
@@ -232,13 +324,23 @@ def apply_filters(groups, cfg, img_shape):
     b = np.asarray(boxes, np.int64).reshape(-1, 4)
     keep = candidate_mask(gids, b, areas, f, img_w, img_h)
     keep = dedupe_frame(gids, b, keep, f)
+    sc = f.get("sign_color")
+    if sc and sc.get("enabled", False):
+        if color is None:
+            raise ValueError("filters.sign_color açık ama levha rengi tablosu verilmedi: detect() kullanın.")
+        in_group = np.isin(gids, [GROUPS.index(g) for g in sc["groups"]])
+        keep &= ~(in_group & (sign_color_ratio(color, b) < sc["min_ratio"]))
+    ct = f.get("containment")
+    if ct and ct.get("enabled", False) and keep.sum() > 1:
+        keep &= ~containment_mask(b, gids, keep, ct["ratio"])
     return b[keep].tolist()
 
 
 def detect(img_bgr, cfg=None):
     """Kareden levha adayları: [[x1, y1, x2, y2], ...]."""
     cfg = cfg or load_config()
-    return apply_filters(generate_candidates(img_bgr, cfg), cfg, img_bgr.shape)
+    groups, color = _generate(img_bgr, cfg)
+    return apply_filters(groups, cfg, img_bgr.shape, color)
 
 
 def detect_unfiltered(img_bgr, cfg=None):
