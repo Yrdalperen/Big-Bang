@@ -72,8 +72,8 @@ from src.feature_extraction.preprocess import read_image                 # noqa:
 from src.image_processing.config import CONFIG_FILE, load_config         # noqa: E402
 from src.image_processing.masks import (blue_candidates, edge_candidates,  # noqa: E402
                                         gray_candidates, mser_candidates, red_candidates)
-from src.image_processing.preprocess import prepare, shift_boxes                # noqa: E402
-from src.image_processing.detect import (GROUPS, apply_filters, box_props,  # noqa: E402
+from src.image_processing.preprocess import prepare, roi_bounds, shift_boxes    # noqa: E402
+from src.image_processing.detect import (GROUPS, apply_filters, box_props, dedupe_mask,  # noqa: E402
                                          candidate_jobs, candidate_mask, dedupe_frame, detect,
                                          filter_min_side, generate_candidates, iou_matrix,
                                          position_mask, touches_border)
@@ -803,6 +803,496 @@ def job_times(set_keys, step, top):
             print(f"  {s:40s} {n:4d} {t_det:7.1f}{cells}")
 
 
+def candidate_counts(set_keys, step, top_share, show_val=False):
+    """Filtreden sonra kalan adaylar nereden geliyor: grup ve yöntem (iş) başına sayı, tekrar silme eşiği
+    gevşetilse kaç aday kalır ve kaç levha görünümü hâlâ eşleşir, kaç kutu başka bir kutunun tamamen içinde.
+    Aday sayısı en yüksek karelerde (üst top_share) ayrıca. Keşif aşamasında SADECE train levhaları gösterilir
+    (seçim train'den yapılır); val yalnızca seçimden sonra son kontrol için show_val ile açılır.
+    İçinde test levhası olan kareler kullanılmaz. JSON'daki ayarlarla."""
+    cfg = load_config()
+    f = cfg["filters"]
+    names = ["kırmızı", "mavi", *hiz30_job_names(cfg)]
+    thrs = [f["dedupe_iou"], 0.9, 0.8, 0.7, 0.5]
+    for set_key in set_keys:
+        d = np.load(CACHE_DIR / f"{set_key}.npz")
+        gt = np.load(CACHE_DIR / f"{set_key}_labels.npz")["gt"]
+        test_frames = set(gt[gt[:, 1] == 2][:, 0].astype(int).tolist())
+        idx = [i for i in range(0, len(d["frames"]), step) if i not in test_frames]
+        frames = []
+        for i in idx:
+            sess, stem = str(d["frames"][i]).split("/")
+            img = read_image(RAW_DIR / sess / "rgb" / f"{stem}.jpg", cv2.IMREAD_COLOR)
+            h, w = img.shape[:2]
+            p = prepare(img, cfg)
+            gids, boxes, areas, src = [], [], [], []
+            per_job = {}
+            for name, (grp, job) in zip(names, candidate_jobs(p, cfg)):
+                b, a = job()
+                b = shift_boxes(b, p["offset"])
+                per_job[name] = len(b)
+                gids += [GROUPS.index(grp)] * len(b)
+                boxes += list(b)
+                areas += list(a)
+                src += [name] * len(b)
+            # grup sırasına diz (apply_filters ile aynı)
+            order = np.argsort(np.asarray(gids), kind="stable")
+            gids = np.asarray(gids)[order]
+            b = np.asarray(boxes, np.int64).reshape(-1, 4)[order]
+            areas = [areas[k] for k in order]
+            src = [src[k] for k in order]
+            keep0 = candidate_mask(gids, b, areas, f, w, h) if len(b) else np.zeros(0, bool)
+            kept = {}
+            for thr in thrs:
+                kept[thr] = dedupe_frame(gids, b, keep0, dict(f, dedupe_iou=thr)) if len(b) else keep0
+            k97 = kept[thrs[0]]
+            assert int(k97.sum()) == len(detect(img, cfg)), "sayım detect() ile aynı değil"
+            # tamamen içinde kalanlar (aynı grupta, 0.97 sonrası)
+            inside = 0
+            for gi in range(len(GROUPS)):
+                ii = np.where(k97 & (gids == gi))[0]
+                if len(ii) > 1:
+                    bb = b[ii].astype(np.float64)
+                    ix = np.clip(np.minimum(bb[:, None, 2], bb[None, :, 2]) - np.maximum(bb[:, None, 0], bb[None, :, 0]), 0, None)
+                    iy = np.clip(np.minimum(bb[:, None, 3], bb[None, :, 3]) - np.maximum(bb[:, None, 1], bb[None, :, 1]), 0, None)
+                    ar = (bb[:, 2] - bb[:, 0]) * (bb[:, 3] - bb[:, 1])
+                    contained = (ix * iy >= ar[:, None] - 1e-6) & (ar[None, :] > ar[:, None])
+                    inside += int(contained.any(axis=1).sum())
+            # sayılan levhalar (train/val, kısa kenar >= kural) ve eşleşme
+            g = gt[(gt[:, 0] == i) & np.isin(gt[:, 1], [0, 1])]
+            g = g[np.minimum(g[:, 5] - g[:, 3], g[:, 6] - g[:, 4]) >= RULE["min_side"]]
+            match = {thr: [] for thr in thrs}
+            src_hit = []
+            for row in g:
+                for thr in thrs:
+                    kb = b[kept[thr]]
+                    ok = len(kb) and iou_matrix(row[None, 3:7], kb).max() >= RULE["match_iou"]
+                    match[thr].append((int(row[1]), bool(ok)))
+                kb = b[k97]
+                if len(kb):
+                    io = iou_matrix(row[None, 3:7], kb)[0]
+                    hit = {src[j] for j, v in zip(np.where(k97)[0], io) if v >= RULE["match_iou"]}
+                else:
+                    hit = set()
+                src_hit.append((int(row[1]), hit))
+            frames.append({"sess": sess, "kept": {t_: int(k.sum()) for t_, k in kept.items()},
+                           "grp": [int((k97 & (gids == gi)).sum()) for gi in range(len(GROUPS))],
+                           "src": {n: int(sum(1 for j in np.where(k97)[0] if src[j] == n)) for n in names},
+                           "job": per_job, "inside": inside, "match": match, "hit": src_hit})
+        n = len(frames)
+        k = np.array([fr["kept"][thrs[0]] for fr in frames])
+        cut = np.quantile(k, 1 - top_share)
+        top = [fr for fr in frames if fr["kept"][thrs[0]] >= cut]
+        print(f"\nADAY DAĞILIMI: {set_key}, {step} karede bir, {n} kare (test levhası olan kareler hariç)")
+        print(f"  karede aday: ort {k.mean():.1f}, medyan {np.median(k):.0f}, p95 {np.percentile(k, 95):.0f}, en çok {k.max()}; "
+              f"en kalabalık %{top_share * 100:.0f} ({len(top)} kare): ort {np.mean([fr['kept'][thrs[0]] for fr in top]):.1f}")
+        print(f"  {'':26s} {'filtreden önce':>15s} {'sonra (hepsi)':>14s} {'pay':>5s} {'sonra (kalabalık)':>18s} {'pay':>5s}")
+        tk, tt = k.mean(), np.mean([fr["kept"][thrs[0]] for fr in top])
+        for gi, gname in enumerate(GROUPS):
+            a1 = np.mean([fr["grp"][gi] for fr in frames]); a2 = np.mean([fr["grp"][gi] for fr in top])
+            print(f"  grup {gname:21s} {'':>15s} {a1:14.1f} {100 * a1 / tk:4.0f}% {a2:18.1f} {100 * a2 / tt:4.0f}%")
+        for nm in names:
+            b0 = np.mean([fr["job"][nm] for fr in frames])
+            a1 = np.mean([fr["src"][nm] for fr in frames]); a2 = np.mean([fr["src"][nm] for fr in top])
+            print(f"  iş {nm:23s} {b0:15.1f} {a1:14.1f} {100 * a1 / tk:4.0f}% {a2:18.1f} {100 * a2 / tt:4.0f}%")
+        ins = np.mean([fr["inside"] for fr in frames]); ins_t = np.mean([fr["inside"] for fr in top])
+        print(f"  aynı grupta başka kutunun tamamen içinde: {ins:.1f} / kare (kalabalık: {ins_t:.1f})")
+        parts = (0, 1) if show_val else (0,)
+        print(f"\n  Tekrar silme eşiği (grup içi) gevşetilirse  [bulunan / sayılan görünüm"
+              f"{'' if show_val else ', sadece train (val son kontrolde: --show-val)'}]")
+        print(f"  {'eşik':>6s} {'karede aday':>12s} {'kalabalık':>10s} {'train':>12s}" + (f" {'val':>12s}" if show_val else ""))
+        for thr in thrs:
+            a1 = np.mean([fr["kept"][thr] for fr in frames]); a2 = np.mean([fr["kept"][thr] for fr in top])
+            res = []
+            for part in parts:
+                ms = [ok for fr in frames for pp, ok in fr["match"][thr] if pp == part]
+                res.append(f"{sum(ms)}/{len(ms)}")
+            print(f"  {thr:6.2f} {a1:12.1f} {a2:10.1f} " + " ".join(f"{r:>12s}" for r in res))
+        print(f"\n  Bulunan levha görünümlerini hangi iş buluyor (0.97 sonrası" + ("; train / val ayrı):" if show_val else "; sadece train):"))
+        for part, pname in ((0, "train"), (1, "val"))[:len(parts)]:
+            hs = [hit for fr in frames for pp, hit in fr["hit"] if pp == part and hit]
+            if not hs:
+                continue
+            cells = []
+            for nm in names:
+                any_ = sum(nm in h for h in hs); only = sum(h == {nm} for h in hs)
+                cells.append(f"{nm} {any_} (tek {only})")
+            print(f"    {pname} ({len(hs)} bulunan): " + ", ".join(cells))
+
+
+MS_PER_CAND = 0.064   # aday başına hat süresi (features), canlı videodan kaba HESAP (13 Aralık); kesin değer hedef makinede
+
+
+def sign_keys(set_key, frame_ids, by_frame):
+    """Kayıttaki etiket satırlarının levha anahtarları (oturum bazında kayıp için). cache_labels ile aynı sıra."""
+    d = np.load(CACHE_DIR / f"{set_key}.npz")
+    keys = {}
+    for i in frame_ids:
+        sess, stem = str(d["frames"][i]).split("/")
+        signs = json.loads((RAW_DIR / sess / "labels" / f"{stem}.json").read_text(encoding="utf-8"))["signs"]
+        assert len(signs) == len(by_frame[i]), f"etiket sırası tutmuyor: {sess}/{stem}"
+        keys[i] = [(sess, s["key"]) for s in signs]
+    return keys
+
+
+def sign_mask(hsv, df, cfg=None):
+    """Piksel maskesi. df = (s_max, v_min): beyaz (S <= s_max ve V >= v_min).
+    df = ("renk",): levha rengi = beyaz (S <= 40, V >= 90) YA DA kırmızı YA DA mavi (JSON color_masks eşikleri)."""
+    if df[0] != "renk":
+        return (hsv[..., 1] <= df[0]) & (hsv[..., 2] >= df[1])
+    cfg = cfg or load_config()
+    m = cv2.inRange(hsv, (0, 0, 90), (179, 40, 255))          # cv2.inRange: numpy sürümüyle birebir aynı, daha hızlı
+    for name in ("red", "blue"):
+        c = cfg["color_masks"][name]
+        for lo, hi in c["h_ranges"]:
+            m |= cv2.inRange(hsv, (lo, c["s_min"], c["v_min"]), (hi, 255, 255))
+    return m > 0
+
+
+def white_ratio(img_bgr, boxes, s_max, v_min):
+    """Kutu içi beyazlık oranı: (S <= s_max ve V >= v_min) piksel sayısı / kutu alanı. Toplam tablo ile."""
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+    m = ((hsv[..., 1] <= s_max) & (hsv[..., 2] >= v_min)).astype(np.uint8)
+    ii = cv2.integral(m)
+    b = np.asarray(boxes, np.int64).reshape(-1, 4)
+    h, w = m.shape
+    x1, y1 = np.clip(b[:, 0], 0, w), np.clip(b[:, 1], 0, h)
+    x2, y2 = np.clip(b[:, 2], 0, w), np.clip(b[:, 3], 0, h)
+    s = ii[y2, x2] - ii[y1, x2] - ii[y2, x1] + ii[y1, x1]
+    return s / np.maximum((x2 - x1) * (y2 - y1), 1)
+
+
+def white_dist(set_keys, step, defs):
+    """Beyazlık oranının dağılımı (SADECE train): her sayılan train levhası için onu bulan adaylar arasındaki
+    EN YÜKSEK beyazlık (levha, eşik bunun altındaysa kalır) ve levha olmayan adayların (hiçbir etiketle
+    IoU >= 0,1 vermeyen, test levhası olmayan karelerde) beyazlığı. Grup ve sınıf başına. defs: [(s_max, v_min)]."""
+    f0 = load_config()["filters"]
+    ths = [0.005, 0.01, 0.02, 0.03, 0.05, 0.08, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6]
+    cfg = load_config()
+    for df in defs:
+        sign = {}            # (grup, sınıf) -> [en yüksek beyazlık]
+        non = {g: [] for g in GROUPS}
+        for set_key in set_keys:
+            d = np.load(CACHE_DIR / f"{set_key}.npz")
+            start, cand, area, by_frame, names = load_set(set_key)
+            keep = mask_fn(set_key, f0, f0["dedupe_iou"])(start, cand, area)
+            for i in range(0, len(by_frame), step):
+                g = by_frame[i]
+                if (g[:, 1] == 2).any():
+                    continue
+                s_, e_ = start[i], start[i + 1]
+                k = keep[s_:e_]
+                if not k.any():
+                    continue
+                boxes = cand[s_:e_][k, 1:]
+                gids = cand[s_:e_][k, 0].astype(int)
+                sess, stem = str(d["frames"][i]).split("/")
+                hsv = cv2.cvtColor(read_image(RAW_DIR / sess / "rgb" / f"{stem}.jpg", cv2.IMREAD_COLOR), cv2.COLOR_BGR2HSV)
+                ii = cv2.integral(sign_mask(hsv, df, cfg).astype(np.uint8))
+                bb = np.asarray(boxes, np.int64).reshape(-1, 4)
+                hh, ww = hsv.shape[:2]
+                x1, y1 = np.clip(bb[:, 0], 0, ww), np.clip(bb[:, 1], 0, hh)
+                x2, y2 = np.clip(bb[:, 2], 0, ww), np.clip(bb[:, 3], 0, hh)
+                wr = (ii[y2, x2] - ii[y1, x2] - ii[y2, x1] + ii[y1, x1]) / np.maximum((x2 - x1) * (y2 - y1), 1)
+                io = iou_matrix(g[:, 3:7], boxes) if len(g) else np.zeros((0, len(boxes)))
+                for j in np.where(counted(g, [0]))[0]:
+                    hit = io[j] >= RULE["match_iou"]
+                    if hit.any():
+                        best = int(np.argmax(np.where(hit, wr, -1)))
+                        sign.setdefault((GROUPS[gids[best]], names[int(g[j, 2])]), []).append(float(wr[best]))
+                bg = (io < 0.1).all(axis=0) if len(g) else np.ones(len(boxes), bool)
+                for gi in range(len(GROUPS)):
+                    non[GROUPS[gi]] += wr[bg & (gids == gi)].tolist()
+            print(f"  {set_key} tamam", flush=True)
+        title = "LEVHA RENGİ (beyaz 40,90 + kırmızı + mavi)" if df[0] == "renk" else f"BEYAZLIK (S <= {df[0]}, V >= {df[1]})"
+        print(f"\n{title}; {step} karede bir, sadece train, test levhası olan kareler hariç")
+        print("  Levhalar (onu bulan adaylar arasında EN YÜKSEK beyazlık): sayı, en düşük, %1, %5, %10, medyan")
+        for (gname, cls), v in sorted(sign.items()):
+            v = np.array(v)
+            print(f"    {gname:7s} {cls:12s} {len(v):5d}  {v.min():.3f} {np.percentile(v, 1):.3f} {np.percentile(v, 5):.3f} "
+                  f"{np.percentile(v, 10):.3f} {np.median(v):.3f}")
+        print("  Eşiğin altında kalan pay: levha olmayan adaylar (atılır) / levhalar (kaybolur)")
+        print(f"    {'grup':7s} {'aday':>8s} " + " ".join(f"{t:>11g}" for t in ths))
+        for gname in GROUPS:
+            nv = np.array(non[gname])
+            sv = np.array([x for (gg, _), v in sign.items() if gg == gname for x in v])
+            if not len(nv):
+                continue
+            cells = " ".join(f"{100 * (nv < t).mean():4.0f}%/{int((sv < t).sum()):4d}" for t in ths)
+            print(f"    {gname:7s} {len(nv):8d} {cells}")
+
+
+def contain_remove(boxes, gids, keep, ratio, mode):
+    """İç içe kutular (aynı grupta): bir kutu başka bir kutunun TAMAMEN içindeyse (kenarlar dahil) ve
+    iç alan / dış alan >= ratio ise mode 'inner' içteki küçüğü, 'outer' dıştaki büyüğü atar.
+    Kararlar aynı anda, verilen keep maskesindeki kutulara göre. Dönüş: atılacaklar maskesi."""
+    out = np.zeros(len(boxes), bool)
+    for gi in np.unique(gids[keep]) if keep.any() else []:
+        ii = np.where(keep & (gids == gi))[0]
+        if len(ii) < 2:
+            continue
+        b = boxes[ii].astype(np.float64)
+        inside = ((b[:, None, 0] >= b[None, :, 0]) & (b[:, None, 1] >= b[None, :, 1]) &
+                  (b[:, None, 2] <= b[None, :, 2]) & (b[:, None, 3] <= b[None, :, 3]))     # [i, j]: i, j'nin içinde
+        ar = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+        rel = inside & (ar[:, None] < ar[None, :]) & (ar[:, None] >= ratio * ar[None, :])
+        out[ii] = rel.any(axis=1) if mode == "inner" else rel.any(axis=0)
+    return out
+
+
+def contain_variant(ratio, mode, f0):
+    """option-loss seçeneği: bugünkü ayar + iç içe kutu atma. Her karenin süresi ölçülür (maliyet)."""
+    def factory(key):
+        base_fn = mask_fn(key, f0, f0["dedupe_iou"])
+
+        def fn(start, cand, area):
+            keep = base_fn(start, cand, area)
+            out = keep.copy()
+            times = np.zeros(len(start) - 1)
+            for i in range(len(start) - 1):
+                s, e = start[i], start[i + 1]
+                if keep[s:e].sum() > 1:
+                    t0 = time.perf_counter()
+                    rm = contain_remove(cand[s:e, 1:], cand[s:e, 0], keep[s:e], ratio, mode)
+                    times[i] = (time.perf_counter() - t0) * 1000
+                    out[s:e] &= ~rm
+            fn.times = times
+            return out
+        return fn
+    return factory
+
+
+WHITE_CACHE = {}   # (set, s_max, v_min) -> (aday başına beyazlık, kare başına süre ms)
+
+
+def white_for_set(set_key, defs):
+    """Kayıttaki bütün adayların beyazlığı (her tanım için), kare kare görüntü okunarak; bir kez hesaplanır.
+    Süre: renk dönüşümü HARİÇ (detect'te zaten var) maske + toplam tablo + oranlar (ÖLÇÜM)."""
+    todo = [df for df in defs if (set_key,) + df not in WHITE_CACHE]
+    if not todo:
+        return
+    d = np.load(CACHE_DIR / f"{set_key}.npz")
+    start, cand = d["start"], d["cand"]
+    cfg = load_config()
+    wr = {df: np.zeros(len(cand)) for df in todo}
+    tm = {df: np.zeros(len(start) - 1) for df in todo}
+    for i in range(len(start) - 1):
+        s, e = start[i], start[i + 1]
+        if e == s:
+            continue
+        sess, stem = str(d["frames"][i]).split("/")
+        hsv_full = cv2.cvtColor(read_image(RAW_DIR / sess / "rgb" / f"{stem}.jpg", cv2.IMREAD_COLOR), cv2.COLOR_BGR2HSV)
+        for df in todo:
+            # renk: sadece ROI üzerinde (detect() de ROI'de çalışır; adaylar ROI içinde), kutular ROI'ye kaydırılır
+            if df[0] == "renk":
+                rx1, ry1, rx2, ry2 = roi_bounds(hsv_full.shape, cfg["preprocess"]["roi"])
+                hsv = hsv_full[ry1:ry2, rx1:rx2]
+            else:
+                rx1 = ry1 = 0
+                hsv = hsv_full
+            b = cand[s:e, 1:].astype(np.int64) - np.array([rx1, ry1, rx1, ry1])
+            h, w = hsv.shape[:2]
+            x1, y1 = np.clip(b[:, 0], 0, w), np.clip(b[:, 1], 0, h)
+            x2, y2 = np.clip(b[:, 2], 0, w), np.clip(b[:, 3], 0, h)
+            t0 = time.perf_counter()
+            m = sign_mask(hsv, df, cfg).astype(np.uint8)
+            ii = cv2.integral(m)
+            r = (ii[y2, x2] - ii[y1, x2] - ii[y2, x1] + ii[y1, x1]) / np.maximum((x2 - x1) * (y2 - y1), 1)
+            tm[df][i] = (time.perf_counter() - t0) * 1000
+            wr[df][s:e] = r
+        if (i + 1) % 1000 == 0:
+            print(f"  {set_key} beyazlık: {i + 1}/{len(start) - 1} kare", flush=True)
+    for df in todo:
+        WHITE_CACHE[(set_key,) + df] = (wr[df], tm[df])
+
+
+def white_variant(s_max, v_min, thr, group, f0, all_defs):
+    """option-loss seçeneği: bugünkü ayar + verilen grupta beyazlığı thr'nin altındaki adayları at."""
+    gi = GROUPS.index(group)
+
+    def factory(key):
+        base_fn = mask_fn(key, f0, f0["dedupe_iou"])
+        white_for_set(key, all_defs)
+        wr, tm = WHITE_CACHE[(key, s_max, v_min) if s_max != "renk" else (key, "renk")]
+
+        def fn(start, cand, area):
+            keep = base_fn(start, cand, area)
+            fn.times = tm
+            return keep & ~((cand[:, 0] == gi) & (wr < thr))
+        return fn
+    return factory
+
+
+def combo_variant(spec, f0, all_defs, group="hiz_30"):
+    """option-loss birleşim seçeneği. spec: {'tekrar': eşik, 'beyaz': (s_max, v_min, eşik), 'ic'/'dis': oran}.
+    Sıra: tekrar silme (eşikle) -> beyazlık (verilen grupta) -> iç içe (kalan kutulara göre).
+    Maliyet: beyazlık + iç içe süreleri (ÖLÇÜM)."""
+    gi = GROUPS.index(group)
+    dd = spec.get("tekrar", f0["dedupe_iou"])
+    big = spec.get("buyuk")                      # tekrar silme: büyük kutuyu tut (eşik)
+    wh = spec.get("beyaz")
+    rk = spec.get("renk")                        # levha rengi eşiği
+    ct = ("inner", spec["ic"]) if "ic" in spec else ("outer", spec["dis"]) if "dis" in spec else None
+    ic_rk = spec.get("ic_renk")                  # iç içe A (oran), sadece rengi ic_esik'in altındaki iç kutular
+    ic_esik = spec.get("ic_esik")                # iç içe renk eşiği (renk filtresi UYGULAMADAN; uygulanırsa o kutular zaten gider)
+    need_color = rk is not None or ic_esik is not None
+
+    def factory(key):
+        base_fn = size_dedupe_variant(big, "buyuk", f0)(key) if big else mask_fn(key, f0, dd)
+        if wh:
+            white_for_set(key, all_defs)
+            wr, tmw = WHITE_CACHE[(key, int(wh[0]), int(wh[1]))]
+        if need_color:
+            white_for_set(key, all_defs)
+            cr, tmc = WHITE_CACHE[(key, "renk")]
+
+        def fn(start, cand, area):
+            keep = base_fn(start, cand, area)
+            times = np.zeros(len(start) - 1)
+            if wh:
+                times += tmw
+                keep = keep & ~((cand[:, 0] == gi) & (wr < wh[2]))
+            if need_color:
+                times += tmc
+            if rk is not None:
+                keep = keep & ~((cand[:, 0] == gi) & (cr < rk))
+            if ct or ic_rk is not None:
+                mode, ratio = ct if ct else ("inner", ic_rk)
+                out = keep.copy()
+                for i in range(len(start) - 1):
+                    s, e = start[i], start[i + 1]
+                    if keep[s:e].sum() > 1:
+                        t0 = time.perf_counter()
+                        rm = contain_remove(cand[s:e, 1:], cand[s:e, 0], keep[s:e], ratio, mode)
+                        if ic_rk is not None:
+                            rm &= cr[s:e] < ic_esik
+                        times[i] += (time.perf_counter() - t0) * 1000
+                        out[s:e] &= ~rm
+                keep = out
+            fn.times = times
+            return keep
+        return fn
+    return factory
+
+
+def parse_combo(text):
+    """'ad:tekrar=0.9;beyaz=40,90,0.005;ic=0.5' -> (ad, spec)."""
+    name, body = text.split(":", 1)
+    spec = {}
+    for part in body.split(";"):
+        k, v = part.split("=")
+        spec[k] = tuple(float(x) for x in v.split(",")) if k == "beyaz" else float(v)
+    return name, spec
+
+
+def size_dedupe_variant(thr, prefer, f0):
+    """option-loss seçeneği: grup içi tekrar silme, örtüşenlerden (IoU >= thr) prefer='buyuk' büyük kutuyu,
+    'kucuk' küçük kutuyu tutar (şimdiki kural sırada önce geleni tutar). Diğer filtreler bugünkü gibi."""
+    def factory(key):
+        pre_fn = mask_fn(key, f0, None)
+
+        def fn(start, cand, area):
+            keep = pre_fn(start, cand, area)
+            out = keep.copy()
+            for i in range(len(start) - 1):
+                s, e = start[i], start[i + 1]
+                for gi in range(len(GROUPS)):
+                    ii = np.where(keep[s:e] & (cand[s:e, 0] == gi))[0] + s
+                    if len(ii) < 2:
+                        continue
+                    b = cand[ii, 1:].astype(np.float64)
+                    ar = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
+                    order = np.argsort(-ar if prefer == "buyuk" else ar, kind="stable")
+                    out[ii[order]] = dedupe_mask(b[order], thr)
+            return out
+        return fn
+    return factory
+
+
+def option_loss(set_keys, variants, top_share, show_val):
+    """Aday azaltma seçeneklerinin kaybı ve kazancı, KAYIT üzerinde (verify ile detect()'e eşit olduğu kanıtlı),
+    BÜTÜN karelerde, görünüm görünüm. Her seçenek bugünkü ayarla (taban) karşılaştırılır:
+    kaybolan / kazanılan görünüm, oturumda hiç bulunamayan levha, iki tarafta bulunanlarda IoU değişimi,
+    karede aday (test levhası olmayan karelerde; ortalama ve en kalabalık top_share), beklenen kazanç (HESAP).
+    Keşifte sadece train gösterilir; val yalnızca seçimden sonra show_val ile.
+    variants: [(ad, set_key -> keep_fn(start, cand, area))]."""
+    f0 = load_config()["filters"]
+    parts = ["train", "val"] if show_val else ["train"]
+    total = {v: {p: [0, 0, 0, 0, set(), set()] for p in parts} for v, _ in variants}   # sayılan, önce, kaybolan, kazanılan, oturum önce, oturum sonra
+    cand_tot = {v: [0.0, 0.0, 0.0, 0.0] for v, _ in variants}                            # ort önce, ort sonra, kalabalık önce, kalabalık sonra (set ortalamalarının toplamı)
+    cost_tot = {v: [0.0, 0.0] for v, _ in variants}                                      # seçeneğin kendi süresi (ms): ort, kalabalık (ÖLÇÜM)
+    iou_tot = {v: [] for v, _ in variants}
+    for set_key in set_keys:
+        start, cand, area, by_frame, names = load_set(set_key)
+        base = mask_fn(set_key, f0, f0["dedupe_iou"])(start, cand, area)
+        sign_frames = [i for i, g in enumerate(by_frame) if counted(g, [PART_NO[p] for p in parts]).any()]
+        keys = sign_keys(set_key, sign_frames, by_frame)
+        clean = [i for i, g in enumerate(by_frame) if not (g[:, 1] == 2).any()]
+        n_base = np.array([int(base[start[i]:start[i + 1]].sum()) for i in clean])
+        top = np.array(clean)[n_base >= np.quantile(n_base, 1 - top_share)]
+        print(f"\n{set_key}: {len(by_frame)} kare, levhalı (sayılan {'+'.join(parts)}) {len(sign_frames)}, "
+              f"test levhasız {len(clean)}, en kalabalık %{top_share * 100:.0f}: {len(top)} kare", flush=True)
+        for vname, fn in variants:
+            kfn = fn(set_key)
+            keep = kfn(start, cand, area)
+            if hasattr(kfn, "times"):
+                cost_tot[vname][0] += float(np.mean(kfn.times[clean]))
+                cost_tot[vname][1] += float(np.mean(kfn.times[top]))
+            per_set = {}
+            for p in parts:
+                pn = PART_NO[p]
+                n_cnt = n_bef = n_lost = n_gain = 0
+                ses_b, ses_a = set(), set()
+                lost = []
+                for i in sign_frames:
+                    g = by_frame[i]
+                    idx = np.where(counted(g, [pn]))[0]
+                    if not len(idx):
+                        continue
+                    s_, e_ = start[i], start[i + 1]
+                    gt = g[idx, 3:7].tolist()
+                    ma = {gi: v for gi, _, v in match_boxes(gt, cand[s_:e_][base[s_:e_], 1:].tolist(), RULE["match_iou"])[3]}
+                    mb = {gi: v for gi, _, v in match_boxes(gt, cand[s_:e_][keep[s_:e_], 1:].tolist(), RULE["match_iou"])[3]}
+                    n_cnt += len(gt); n_bef += len(ma)
+                    n_lost += len(set(ma) - set(mb)); n_gain += len(set(mb) - set(ma))
+                    iou_tot[vname] += [[float(ma[j]), float(mb[j])] for j in set(ma) & set(mb)]
+                    for j in idx[list(ma)]:
+                        ses_b.add(keys[i][j])
+                    for j in idx[list(mb)]:
+                        ses_a.add(keys[i][j])
+                    lost += [f"{keys[i][idx[j]][0]} {names[int(g[idx[j], 2])]}" for j in set(ma) - set(mb)]
+                tt = total[vname][p]
+                tt[0] += n_cnt; tt[1] += n_bef; tt[2] += n_lost; tt[3] += n_gain
+                tt[4] |= {(set_key,) + k for k in ses_b}; tt[5] |= {(set_key,) + k for k in ses_a}
+                per_set[p] = (n_lost, n_gain, n_bef, n_cnt, len(ses_b - ses_a), lost)
+            c_b = n_base.mean(); c_a = np.mean([keep[start[i]:start[i + 1]].sum() for i in clean])
+            t_b = np.mean([base[start[i]:start[i + 1]].sum() for i in top])
+            t_a = np.mean([keep[start[i]:start[i + 1]].sum() for i in top])
+            ct = cand_tot[vname]; ct[0] += c_b; ct[1] += c_a; ct[2] += t_b; ct[3] += t_a
+            cells = "  ".join(f"{p}: -{v[0]} +{v[1]} ({v[2]}/{v[3]}), oturumda kaybolan {v[4]}" for p, v in per_set.items())
+            print(f"  {vname:14s} aday {c_b:6.1f} -> {c_a:6.1f}  kalabalık {t_b:6.1f} -> {t_a:6.1f}   {cells}", flush=True)
+            for p, v in per_set.items():
+                for x in v[5][:5]:
+                    print(f"      kaybolan ({p}): {x}")
+    n = len(set_keys)
+    print(f"\nÖZET ({n} set; kayıp/kazanç görünüm görünüm, bütün kareler; kazanç ms = aday farkı x {MS_PER_CAND} ms, HESAP; "
+          f"maliyet = seçeneğin kendi süresi, ÖLÇÜM; net = kazanç - maliyet)")
+    print(f"  {'seçenek':14s} {'aday ort':>15s} {'kalabalık':>15s} {'kazanç ms (ort/kalab.)':>23s} {'maliyet ms':>12s} {'net ms':>12s}   " +
+          "   ".join(f"{p}: kaybolan / kazanılan / oturumda kaybolan" for p in parts))
+    for vname, _ in variants:
+        ct = [x / n for x in cand_tot[vname]]
+        io = np.array(iou_tot[vname]) if iou_tot[vname] else np.zeros((0, 2))
+        cells = "   ".join(f"{p}: {tt[2]:4d} / {tt[3]:4d} / {len(tt[4] - tt[5]):3d}  (bulunan {tt[1]}/{tt[0]})"
+                           for p, tt in total[vname].items())
+        co = [x / n for x in cost_tot[vname]]
+        g_a, g_t = (ct[0] - ct[1]) * MS_PER_CAND, (ct[2] - ct[3]) * MS_PER_CAND
+        print(f"  {vname:14s} {ct[0]:6.1f} -> {ct[1]:6.1f} {ct[2]:6.1f} -> {ct[3]:6.1f} "
+              f"{g_a:9.1f} / {g_t:4.1f}       {co[0]:4.2f} / {co[1]:4.2f}  {g_a - co[0]:5.1f} / {g_t - co[1]:4.1f}   {cells}")
+        if len(io):
+            d = io[:, 1] - io[:, 0]
+            print(f"  {'':14s} iki tarafta bulunan {len(io)} görünüm: IoU ort {io[:, 0].mean():.3f} -> {io[:, 1].mean():.3f}, "
+                  f"0,05'ten fazla düşen {int((d < -0.05).sum())}")
+
+
 VARIANT_DIR = Path("experiments/results/detection/variant_loss")
 
 
@@ -988,6 +1478,28 @@ def main(argv=None):
     jt.add_argument("--sets", nargs="+", default=["ClearNoon_b0"])
     jt.add_argument("--step", type=int, default=10)
     jt.add_argument("--top", type=int, default=8, help="en yavaş / en hızlı kaç oturum gösterilsin")
+    cc = sub.add_parser("candidate-counts", help="filtreden sonra adaylar: grup/iş dağılımı, tekrar silme eşikleri")
+    cc.add_argument("--sets", nargs="+", default=None, help="boşsa 6 set")
+    cc.add_argument("--step", type=int, default=10)
+    cc.add_argument("--top-share", type=float, default=0.1, help="en kalabalık karelerin payı")
+    cc.add_argument("--show-val", action="store_true", help="val levhalarını da göster (SADECE seçimden sonra, son kontrol)")
+    wd = sub.add_parser("white-dist", help="kutu içi beyazlık dağılımı: levhalar ve levha olmayan adaylar (sadece train)")
+    wd.add_argument("--sets", nargs="+", default=None, help="boşsa 6 set")
+    wd.add_argument("--step", type=int, default=10)
+    wd.add_argument("--defs", nargs="+", default=["20,100", "40,90"], help="beyaz tanımları s_max,v_min")
+    ol = sub.add_parser("option-loss", help="aday azaltma seçeneklerinin kaybı/kazancı (kayıt üzerinde, bütün kareler)")
+    ol.add_argument("--sets", nargs="+", default=None, help="boşsa 6 set")
+    ol.add_argument("--dedupe-ious", nargs="+", type=float, default=[], help="grup içi tekrar eşiği seçenekleri")
+    ol.add_argument("--inner", nargs="+", type=float, default=[], help="iç içe: içteki küçüğü at, oran seçenekleri (0 = hepsi)")
+    ol.add_argument("--outer", nargs="+", type=float, default=[], help="iç içe: dıştaki büyüğü at, oran seçenekleri (0 = hepsi)")
+    ol.add_argument("--white", nargs="+", default=[], help="beyazlık seçenekleri s_max,v_min,eşik (ör. 40,90,0.005)")
+    ol.add_argument("--white-group", default="hiz_30", help="beyazlık filtresinin uygulandığı grup")
+    ol.add_argument("--color", nargs="+", type=float, default=[], help="levha rengi oranı eşikleri (30 grubu)")
+    ol.add_argument("--keep-larger", nargs="+", type=float, default=[], help="tekrar silme: büyük kutuyu tut, eşikler")
+    ol.add_argument("--keep-smaller", nargs="+", type=float, default=[], help="tekrar silme: küçük kutuyu tut, eşikler")
+    ol.add_argument("--combo", nargs="+", default=[], help="birleşim: ad:tekrar=0.9;beyaz=40,90,0.005;ic=0.5 (ya da dis=0)")
+    ol.add_argument("--top-share", type=float, default=0.1)
+    ol.add_argument("--show-val", action="store_true", help="val'i de göster (SADECE seçimden sonra, son kontrol)")
     vl = sub.add_parser("variant-loss", help="bir ayar seçeneğinin levha kaybı (train ve val ayrı)")
     vl.add_argument("--set", required=True)
     vl.add_argument("--name", required=True)
@@ -1036,6 +1548,29 @@ def main(argv=None):
         part_times(a.set, a.step)
     elif a.cmd == "job-times":
         job_times(a.sets, a.step, a.top)
+    elif a.cmd == "candidate-counts":
+        candidate_counts(a.sets or all_sets(), a.step, a.top_share, a.show_val)
+    elif a.cmd == "white-dist":
+        white_dist(a.sets or all_sets(), a.step,
+                   [("renk",) if s == "renk" else tuple(int(x) for x in s.split(",")) for s in a.defs])
+    elif a.cmd == "option-loss":
+        f0 = load_config()["filters"]
+        variants = [(f"tekrar_{v:g}", (lambda v: lambda key: mask_fn(key, f0, v))(v)) for v in a.dedupe_ious]
+        variants += [(f"A_ic_{'hepsi' if r == 0 else f'{r:g}'}", contain_variant(r, "inner", f0)) for r in a.inner]
+        variants += [(f"B_dis_{'hepsi' if r == 0 else f'{r:g}'}", contain_variant(r, "outer", f0)) for r in a.outer]
+        wspecs = [tuple(float(x) for x in s.split(",")) for s in a.white]
+        combos = [parse_combo(c) for c in a.combo]
+        all_defs = sorted({(int(s), int(v)) for s, v, _ in wspecs} |
+                          {(int(sp["beyaz"][0]), int(sp["beyaz"][1])) for _, sp in combos if "beyaz" in sp})
+        if a.color or any("renk" in sp or "ic_esik" in sp for _, sp in combos):
+            all_defs = all_defs + [("renk",)]
+        variants += [(f"beyaz_{int(s)}_{int(v)}_{th:g}", white_variant(int(s), int(v), th, a.white_group, f0, all_defs))
+                     for s, v, th in wspecs]
+        variants += [(name, combo_variant(sp, f0, all_defs, a.white_group)) for name, sp in combos]
+        variants += [(f"renk_{th:g}", white_variant("renk", None, th, a.white_group, f0, all_defs)) for th in a.color]
+        variants += [(f"tekrar_buyuk_{v:g}", size_dedupe_variant(v, "buyuk", f0)) for v in a.keep_larger]
+        variants += [(f"tekrar_kucuk_{v:g}", size_dedupe_variant(v, "kucuk", f0)) for v in a.keep_smaller]
+        option_loss(a.sets or all_sets(), variants, a.top_share, a.show_val)
     elif a.cmd == "variant-loss":
         variant_loss(a.set, a.name, a.mser, a.max_frames)
     elif a.cmd == "variant-summary":

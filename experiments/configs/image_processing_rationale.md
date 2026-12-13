@@ -612,6 +612,348 @@ karede aday 165,9.
 - Bant piksel cinsinden ve 1280×720 kamera için; başka boyutta kare gelirse `detect()` `FrameSizeError` verir.
 - Sınıflandırıcıya etkisi (kutu oturmasındaki küçük değişim) ölçülmedi; uçtan uca hatta ölçülecek.
 
+### Aday azaltma denemeleri (13 Aralık) — öneri; varsayılan değişmedi
+
+**Neden?** 12 Aralık canlı videosunda (rastgele bir CARLA yolu) hat karede ~52 ms sürüyordu; karede ~192 aday
+vardı, ağaçlık bir parkta 350–450 adaya çıkıp kareyi 72–92 ms'ye taşıyordu. Özellik çıkarma aday başına
+~0,064 ms (videodan HESAP). Kayıtlı veride karede ortalama **165,9** aday, en kalabalık %10'da **292,2**.
+
+Adayların **%99'u 30 grubundan** geliyor (ClearNoon b0, 10 karede bir: karede 221,1 adayın 219,5'i).
+Renge bakmayan işlerden çıkıyorlar: MSER küçük ~%50, kenar ~%24, MSER bant ~%23, gri ~%3.
+
+**Nasıl ölçüldü?** `option-loss`, ölçüm kaydı (`candidate_cache`) üzerinde, 6 set, **bütün kareler** (test levhası
+olan kareler hariç).
+
+| Sütun | Anlamı | Tür |
+|---|---|---|
+| Karede aday | Bütün karelerde ortalama; parantezde yüzde ve aday farkı | ÖLÇÜM |
+| Kalabalık | En kalabalık %10 karenin ortalaması | ÖLÇÜM |
+| Görünüm kaybı | Bugün bulunan 5.334 train görünümünden (levha × kare) artık bulunamayan | ÖLÇÜM |
+| Levha kaybı | Oturumun **hiçbir** karesinde bulunamayan levha; bugün train'de en az bir kez bulunan 1.048 levhadan | ÖLÇÜM |
+| Kare başına bulma | (5.334 − kaybolan) / 5.574; bugün %95,69 | HESAP |
+| Kutu oturuşu | İki tarafta da bulunan görünümlerden IoU'su 0,05'ten fazla düşenler | ÖLÇÜM |
+| Kazanç | Aday farkı × 0,064 ms | HESAP |
+| Maliyet | Seçeneğin kendi süresi, Kaan'ın bilgisayarı | ÖLÇÜM |
+| Net | Kazanç − maliyet | HESAP |
+
+Hiçbir seçenek yeni görünüm kazandırmadı (kazanılan hep 0). Kontrol satırı (bugünkü ayar) ölçümlerde 0/0.
+
+**Net kazanç bir üst sınır.** 0,064 ms/aday 12 Aralık videosundan. Sonradan iki şey değişti:
+- Ada'nın HOG'u yaklaşık 4 kat hızlandı (PR #28).
+- Alperen'in kaskad kapısı adayların çoğunu HOG'a gitmeden eliyor.
+
+Bu yüzden aday başına gerçek maliyet artık daha düşük. Kesin kazancı ancak uçtan uca ölçüm gösterir.
+
+**Karar kuralı (sonuçlardan önce yazıldı):**
+- Train'de kayıpsız seçenekler arasından en çok aday atan seçilir.
+- Kayıpsız seçenek yoksa kayıplılar tabloya yazılır ve seçimi Kaan yapar.
+- Val'e yalnızca seçimden sonra bir kez bakılır; geçme eşikleri bakmadan önce yazılır.
+
+**Örnekleme yetmiyor.** 10 karede bir örnekte tekrar silme 0.9 kayıpsız göründü, bütün karelerde 3 görünüm
+kaybettirdi. Bu yüzden aşağıdaki bütün tablolar bütün karelerden.
+
+#### Tek tek yöntemler
+
+**1) Tekrar silmeyi gevşetmek.** Şimdiki tekrar silme kuralı (sırada önce gelen kutu kalır): kutular
+üretildikleri işin sırasıyla dizilir (kırmızı, mavi, kenar, MSER küçük, MSER bant, gri); aynı gruptaki iki kutu
+IoU ≥ eşik ise sırada önce gelen kalır, hangisinin levhaya daha iyi oturduğuna bakılmaz. JSON'da bugün eşik
+`dedupe_iou: 0.97`. Aşağıda yalnızca eşik düşürüldü.
+
+| Eşik | Karede aday | Kalabalık | Görünüm kaybı | Levha kaybı | Kutu oturuşu | Net ort. / kalab. |
+|---|---|---|---|---|---|---|
+| 0,9 | 165,9 → 126,8 (−%23,6) | 292,2 → 219,4 | 3 | 1 | 482 | 2,5 / 4,7 ms |
+| 0,85 | → 115,4 (−%30,4) | → 198,2 | 7 | 1 | 770 | 3,2 / 6,0 ms |
+| 0,8 | → 107,6 (−%35,1) | → 183,6 | 9 | 1 | 1.021 | 3,7 / 7,0 ms |
+| 0,7 | → 98,2 (−%40,8) | → 165,3 | 15 | 1 | 1.234 | 4,3 / 8,1 ms |
+
+Kayıp hep aynı levhadan: WetNoon'daki bir 30 levhası, oturumda hiç bulunamıyor.
+
+**Kaybın sebebi:** sıradaki ilk kutu tutulduğu için, levhaya kötü oturan bir kutu kalırken iyi oturan kutu
+silinebiliyor.
+
+**2) Tekrar silmede kutu seçme kuralı.** Örtüşenlerden büyük kutuyu ya da küçük kutuyu tut. Maliyet ihmal
+edilebilir, 0 sayıldı.
+
+| Seçenek | Karede aday | Kalabalık | Görünüm kaybı | Levha kaybı | Kutu oturuşu | Net |
+|---|---|---|---|---|---|---|
+| **Büyük kutu 0.9** | 165,9 → 125,6 (−%24,3) | 292,2 → 217,6 | **1** | **0** | 504 | 2,6 / 4,8 ms |
+| Büyük kutu 0.8 | → 106,3 (−%35,9) | → 181,3 | 9 | 0 | 1.114 | 3,8 / 7,1 ms |
+| Büyük kutu 0.7 | → 96,8 (−%41,7) | → 162,9 | 80 | 0 | 1.306 | 4,4 / 8,3 ms |
+| Küçük kutu 0.9 | → 125,5 | → 217,5 | 12 | 1 | 654 | 2,6 / 4,8 ms |
+| Küçük kutu 0.8 | → 106,3 | → 181,3 | 18 | 1 | 1.124 | 3,8 / 7,1 ms |
+| Küçük kutu 0.7 | → 96,9 | → 163,1 | 37 | 1 | 1.279 | 4,4 / 8,3 ms |
+
+Büyük kutuyu tutmak, aynı eşikte şimdiki tekrar silme kuralından (sırada önce gelen kutu kalır) açıkça iyi. 0.9'da 3 yerine 1 görünüm kaybettiriyor,
+levha kaybı 0, kazanç neredeyse aynı (2,5'e karşı 2,6 ms). Şimdiki kural sırada önce gelen kutuyu tuttuğu için
+bazen levhaya iyi oturan kutuyu silip kötü oturanı bırakıyor. Büyük kutu kalınca levhanın tamamını kapsayan
+kutu kalıyor.
+
+**3) İç içe kutular.** Aynı grupta bir kutu tamamen başka bir kutunun içindeyse ve iç alan / dış alan ≥ oran
+ise iki seçenek denendi:
+- **A:** içteki küçük kutu atılır.
+- **B:** dıştaki büyük kutu atılır.
+
+"Hepsi", oran sınırı olmadan iç içe olan her kutu demek. Karede ~152 kutu aynı gruptaki başka bir kutunun tamamen
+içinde (ClearNoon b0, 10 karede bir).
+
+| Seçenek | Karede aday | Kalabalık | Görünüm kaybı | Levha kaybı | Kutu oturuşu | Maliyet | Net |
+|---|---|---|---|---|---|---|---|
+| A-0,5 | 165,9 → 93,9 (−%43,4) | → 155,7 | 148 | 6 | 1.173 | 0,35 / 0,76 | 4,3 / 8,0 ms |
+| A-0,25 | → 83,9 | → 136,4 | 392 | 19 | 1.143 | 0,35 / 0,76 | 4,9 / 9,2 ms |
+| A-0,1 | → 73,6 | → 116,7 | 563 | 42 | 1.089 | 0,33 / 0,73 | 5,6 / 10,5 ms |
+| A-hepsi | → 56,0 | → 82,4 | 780 | 88 | 1.000 | 0,31 / 0,67 | 6,7 / 12,8 ms |
+| B-0,5 | → 93,2 | → 155,4 | 293 | 8 | 1.210 | 0,33 / 0,73 | 4,3 / 8,0 ms |
+| B-0,25 | → 85,0 | → 140,1 | 511 | 13 | 1.184 | 0,29 / 0,62 | 4,9 / 9,1 ms |
+| B-0,1 | → 79,9 | → 131,6 | 563 | 13 | 1.156 | 0,29 / 0,64 | 5,2 / 9,6 ms |
+| B-hepsi | → 77,0 | → 127,9 | 565 | 13 | 1.156 | 0,29 / 0,63 | 5,4 / 9,9 ms |
+
+Çok aday atıyor ama hepsi kayıplı. İç kutu da dış kutu da bazen levhanın tek iyi kutusu oluyor.
+
+**4) Beyazlık (yalnız 30 grubunda).** Kutu içi beyaz piksel oranı eşiğin altındaysa aday atılır. Beyaz piksel
+S ≤ s_max ve V ≥ v_min olan pikseldir. İki tanım denendi:
+- **20,100:** JSON'daki gri maskeyle aynı tanım.
+- **40,90:** daha gevşek tanım.
+
+| Seçenek | Karede aday | Kalabalık | Görünüm kaybı | Levha kaybı | Kutu oturuşu | Maliyet* | Net |
+|---|---|---|---|---|---|---|---|
+| 40,90 ve 0,005 | 165,9 → 117,9 (−%28,9) | → 197,5 | 4 | 0 | 28 | 1,64 | 1,4 / 4,4 ms |
+| 40,90 ve 0,01 | → 113,6 (−%31,5) | → 189,5 | 7 | 0 | 40 | 1,64 | 1,7 / 4,9 ms |
+| 20,100 ve 0,005 | → 93,0 (−%43,9) | → 157,5 | 43 | 4 | 97 | 1,76 | 2,9 / 6,9 ms |
+| 20,100 ve 0,01 | → 88,2 (−%46,8) | → 148,8 | 49 | 5 | 105 | 1,76 | 3,2 / 7,4 ms |
+
+\* Beyazlık maliyeti, renk ölçüm kodu değiştirilmeden önce tam karede (numpy) ölçüldü. Komut bugün
+çalıştırılırsa maliyet farklı çıkar; kayıplar aynı kalır.
+
+20,100'daki kayıpların çoğu Dur levhası: Dur'un beyaz yazısı ince, çoğu kutuda beyazlık oranı ~0. Dağılım
+(`white-dist`, train): 30 ve kırmızı grupta beyazlığı 0 olan levha var, bu yüzden kayıpsız bir beyazlık eşiği yok.
+
+**5) Levha rengi (yalnız 30 grubunda).** Levha rengi = beyaz (40,90) **veya** kırmızı **veya** mavi. Kırmızı ve
+mavi için JSON'daki `color_masks` eşikleri kullanıldı. Kutu içinde levha rengindeki piksellerin oranı eşiğin
+altındaysa aday atılır.
+
+Maliyet `cv2.inRange` ile yalnız ROI'de ölçüldü (Kaan'ın bilgisayarı). İlk numpy + tam kare ölçümünde 5,61 ms
+çıkmıştı; maske birebir aynı.
+
+| Eşik | Karede aday | Kalabalık | Görünüm kaybı | Levha kaybı | Net (maliyet 3,18 ms) |
+|---|---|---|---|---|---|
+| 0,005 | 165,9 → 126,1 (−%24,0) | → 213,8 | 1 | 0 | −0,6 / 1,8 ms |
+| 0,01 | → 120,9 (−%27,1) | → 203,9 | 2 | 0 | −0,3 / 2,4 ms (HESAP) |
+| 0,1 | → 90,6 (−%45,4) | → 145,3 | 7 | 0 | 1,6 / 6,2 ms |
+| 0,2 | → 75,1 (−%54,7) | → 117,0 | 15 | 3 | 2,6 / 8,0 ms (HESAP) |
+| 0,3 | → 63,7 (−%61,6) | → 97,6 | 22 | 5 | 3,3 / 9,3 ms (HESAP) |
+
+Renk filtresi kutu seçmiyor, sadece atıyor; bu yüzden kalan kutuların oturuşu değişmiyor (en fazla 3 görünüm).
+
+Dağılım (`white-dist --defs renk`, train), levhaların en düşük renk oranı:
+- kırmızı grup 0,372;
+- mavi grup 0,786;
+- 30 grubu 0,002. Bu değer tek bir 30 levhasından geliyor; %1'lik değer 0,178.
+
+Bu yüzden 30 grubunda kayıpsız ve anlamlı bir eşik yok.
+
+**6) İç içe + renk.** A-0,5 ya da A-0,25, yalnızca renk oranı 0,1'in altındaki iç kutulara uygulandı.
+
+| Seçenek | Karede aday | Görünüm kaybı | Levha kaybı | Net |
+|---|---|---|---|---|
+| İç içe A-0,5, iç renk < 0,1 | → 135,0 | 1 | 0 | −1,4 / 0,5 ms |
+| İç içe A-0,25, iç renk < 0,1 | → 130,4 | 2 | 0 | −1,1 / 1,1 ms |
+
+Kayıp az ama renk maliyeti kazancı yiyor.
+
+#### Birleşimler
+
+Uygulama sırası ölçümden önce yazıldı: tekrar silme → beyazlık / renk → iç içe. Maliyet, birleşimdeki
+adımların toplam süresi.
+"Tekrar 0.9" / "Tekrar 0.7": şimdiki tekrar silme kuralı (sırada önce gelen kutu kalır), eşik 0.9 / 0.7.
+"Büyük kutu 0.9": aynı eşikte örtüşenlerden büyük kutu kalır.
+
+| Birleşim | Karede aday | Kalabalık | Görünüm kaybı | Levha kaybı | Kutu oturuşu | Maliyet | Net | Kare başına bulma |
+|---|---|---|---|---|---|---|---|---|
+| Büyük kutu 0.9 + renk 0,1 | 165,9 → 66,7 (−%59,8; −99,2) | 292,2 → 104,1 (−%64,4) | 8 (%0,15) | 0 | 502 | 3,18 | 3,2 / 8,9 ms | %95,55 |
+| Büyük kutu 0.9 + renk 0,005 | → 94,7 (−%42,9) | → 158,0 | 2 | 0 | 504 | 3,18 | 1,4 / 5,4 ms | %95,66 |
+| Büyük kutu 0.9 + renk 0,1 + iç içe A-0,5 | → 49,2 (−%70,3; −116,7) | → 73,0 (−%75,0) | 144 (%2,70) | 2 | 1.223 | 3,22 | 4,2 / 10,8 ms | %93,11 |
+| Tekrar 0.9 + beyaz 40,90 ve 0,005 | → 88,8 (−%46,5) | → 145,9 | 8 | 1 | 507 | 1,67 | 3,3 / 7,7 ms | %95,55 |
+| Tekrar 0.9 + beyaz 40,90 ve 0,005 + iç içe A-0,5 | → 64,9 (−%60,9; −101,0) | → 102,3 (−%65,0) | 125 (%2,34) | 6 | 1.251 | 1,73 | 4,7 / 10,4 ms | %93,45 |
+| Tekrar 0.7 + iç içe B-hepsi + beyaz 20,100 ve 0,01 | → 37,1 (−%77,6; −128,8) | → 57,6 (−%80,3) | 591 (%11,08) | 18 | 1.320 | 1,81 | 6,4 / 13,2 ms | %85,09 |
+
+Kayıplar toplanmıyor, kısmen üst üste biniyor.
+
+**Büyük kutu 0.9 + renk 0,1.**
+- Ne yapıyor:
+  1. Örtüşen kopyalardan büyük kutu kalıyor.
+  2. 30 grubunda levha rengi oranı 0,1'in altındaki adaylar atılıyor.
+- İki adım farklı adayları atıyor. Büyük kutu kuralı kopyaları siliyor (karede −40,3). Renk filtresi rengi
+  olmayan arka plan kutularını siliyor (−58,9 daha, HESAP).
+- 8 görünüm kaybının 1'i büyük kutu kuralından (ClearNoon b0.45'te bir Yol Ver), 7'si renk filtresinden
+  (ClearSunset'te 30 levhaları) geliyor.
+- Kutu oturuşundaki değişim (502) büyük kutu kuralından; renk filtresi tek başına 1 görünümün oturuşunu
+  değiştiriyor.
+
+**Büyük kutu 0.9 + renk 0,005.**
+- Aynı birleşim, ama renk eşiği çok düşük: yalnızca neredeyse hiç levha rengi olmayan kutular atılıyor.
+- Kayıp 2 görünüm (büyük kutu 1 + renk 1).
+- Renk adımı yalnızca 30,9 aday daha atıyor. Bunun kazancı ~2,0 ms (HESAP) ve renk maliyetinin (3,18 ms)
+  altında. Bu yüzden ortalama karede net kazanç (1,4 ms) büyük kutu 0.9'un tek başına sağladığından (2,6 ms)
+  düşük.
+
+**Büyük kutu 0.9 + renk 0,1 + iç içe A-0,5.**
+- İlk birleşimden sonra, aynı gruptaki kutulardan biri diğerinin içindeyse ve alanı dışındakinin en az yarısıysa
+  içteki kutu da atılıyor.
+- Ek katkısı: karede −17,5 aday, +136 görünüm, +2 levha. Kutu oturuşu 502'den 1.223'e çıkıyor.
+- Kaybın sebebi: içteki kutu bazen levhaya oturan tek kutu. Dıştaki kutu arka planı da içerdiği için
+  IoU 0,5'in altında kalıyor ve o karedeki görünüm kayboluyor.
+
+**Tekrar 0.9 + beyaz 40,90 ve 0,005.**
+- Ne yapıyor:
+  1. Şimdiki tekrar silme kuralı (sırada önce gelen kutu kalır) eşik 0.9'da çalışıyor.
+  2. 30 grubunda beyazlık oranı 0,005'in altındaki adaylar atılıyor.
+- 8 görünüm kaybı: tekrar silmeden 3, beyazlıktan 4 ve iki adımın birlikte yol açtığı 1.
+- 1 levha kaybı tekrar silmeden geliyor: WetNoon'daki 30 levhası.
+- Büyük kutu 0.9 + renk 0,1 ile aynı görünüm kaybında daha çok aday bırakıyor (88,8'e karşı 66,7) ve 1 levha
+  kaybettiriyor.
+
+**Tekrar 0.9 + beyaz 40,90 ve 0,005 + iç içe A-0,5.**
+- Bir önceki birleşime içteki kutuyu atan iç içe kuralı ekleniyor.
+- Ek katkısı: karede −23,9 aday, +117 görünüm, +5 levha. Sebebi bir önceki iç içe paragrafındakiyle aynı.
+
+**Tekrar 0.7 + iç içe B-hepsi + beyaz 20,100 ve 0,01.**
+- En agresif birleşim. Üç adımı var:
+  - Şimdiki tekrar silme kuralı (sırada önce gelen kutu kalır) eşik 0.7'de çalışıyor; kısmen örtüşen kutuları da siliyor.
+  - İç içe B, başka bir kutuyu içeren her dış kutuyu atıyor.
+  - Beyazlık, gri maskeyle aynı tanımda (20,100) beyazı az olan kutuları atıyor.
+- Adayları %78 azaltıyor ve kazancı en yüksek olan birleşim bu.
+- Ama 591 görünüm (%11,08) ve 18 levha kaybettiriyor. Set başına levha kaybı: ClearNoon b0 1, ClearNoon b0.45 2,
+  ClearSunset 7, CloudyNoon 1, HardRain 3, WetNoon 4. Kayıplar çoğunlukla 30 levhaları, birkaçı Dur.
+- Kare başına bulma %85,09'a iniyor.
+- Adımları tek tek 15 + 565 + 49 görünüm kaybettiriyor, birlikte 591. Kaybın büyük kısmı iç içe B'den geliyor.
+
+#### Seçim ve val kontrolü
+
+Kayıpsız seçenek çıkmadı. Kaan'ın seçimi ve sırası:
+
+| Sıra | Seçenek | Rolü |
+|---|---|---|
+| 1 | Büyük kutuyu tutan tekrar silme 0.9 + levha rengi 0,1 | Ana öneri |
+| 2 | Aynısı + iç içe A-0,5 | Yedek, daha agresif |
+| 3 | Büyük kutuyu tutan tekrar silme 0.9 tek başına | Renge bağlı olmayan son seçenek |
+
+Val'e bu seçimden sonra **bir kez** bakıldı. Geçme eşikleri val'e bakmadan önce yazıldı:
+- **1. ve 3. seçenek:** levha kaybı ≤ 1, görünüm kaybı ≤ %0,5.
+- **2. seçenek:** levha kaybı ≤ 2, kare başına düşüş ≤ 3,5 puan.
+
+**Sıra val sonucuna göre değişmez.** Üç seçenek de geçti.
+
+| Seçenek | Karede aday | Kalabalık | Net ort. / kalab. | Görünüm kaybı train / val | Levha kaybı train / val | Kare başına bulma train / val |
+|---|---|---|---|---|---|---|
+| Büyük kutu 0.9 + renk 0,1 | 165,9 → 66,7 (−%59,8; −99,2) | 292,2 → 104,1 (−%64,4; −188,1) | 2,0–3,2 / 7,7–8,9 ms | 8 (%0,15) / 3 (%0,22) | 0 / 1 | %95,55 / %97,60 |
+| + iç içe A-0,5 | 165,9 → 49,2 (−%70,3; −116,7) | 292,2 → 73,0 (−%75,0; −219,2) | 3,0–4,2 / 9,5–10,8 ms | 144 (%2,70) / 20 (%1,44) | 2 / 1 | %93,11 / %96,40 |
+| Büyük kutu 0.9 tek başına | 165,9 → 125,6 (−%24,3; −40,3) | 292,2 → 217,6 (−%25,5; −74,6) | 2,6 / 4,8 ms | 1 (%0,02) / 2 (%0,14) | 0 / 0 | %95,68 / %97,67 |
+| *Bugünkü ayar* | 165,9 | 292,2 | — | — | — | %95,69 / %97,81 |
+
+Notlar:
+- Aday sayısı ve ms train ve val diye ayrılmıyor; test levhası olmayan bütün karelerde ölçülüyor.
+- Val'de 1.416 görünüm ve en az bir kez bulunan 292 levha var.
+- Val oranları train'den yüksek, çünkü val'in başlangıç oranı daha yüksek. Karşılaştırılması gereken şey düşüş.
+- **Net neden aralık:** renk maliyeti iki çalıştırmada 3,18 ms ve 4,37 ms çıktı (aynı kod, aynı makine).
+- **Val'deki levha kaybı:** 1. ve 2. seçenekte kaybolan levha aynı. ClearSunset Town07 oturumundaki bir 30
+  levhası. Büyük kutu 0.9 tek başına bu levhayı kaybetmiyor; kaybı renk filtresi yapıyor. Bu yüzden 1. seçenek
+  için "sıfır levha kaybı" değil, **"train'de 0, val'de 1"** yazıyoruz.
+- Kutu oturuşu, train ve val birlikte: 1. seçenek 642, 2. seçenek 1.480, 3. seçenek 644 görünüm.
+
+**Neden büyük kutu 0.9 + renk 0,1:**
+- **Kazanç belirsiz, kayıp kesin.** Net kazanç bir hesap ve kapı yüzünden bir üst sınır; seçenekler arasındaki
+  1–2 ms'lik farklar bu belirsizliğin içinde kalıyor. Kayıplar ise ölçüldü. Bu durumda seçim kayba göre yapıldı.
+- **Adayları %60 azaltıyor**, train'de levha kaybettirmiyor, val'de 1 levha kaybettiriyor. Kare başına bulma
+  0,14 puan (train) ve 0,21 puan (val) düşüyor.
+- **İki parçası da tek başına kayıpsıza yakın.** Büyük kutu 0.9: 1 görünüm. Renk 0,1: 7 görünüm.
+- **Aynı sayıda aday atan iki seçeneği geçiyor:**
+
+| | Karede aday | Görünüm kaybı | Levha kaybı | Kutu oturuşu |
+|---|---|---|---|---|
+| Büyük kutu 0.9 + renk 0,1 | 66,7 | 8 | 0 | 502 |
+| Renk 0,3 | 63,7 | 22 | 5 | 0 |
+| Tekrar 0.9 + beyaz 40,90 ve 0,005 + iç içe A-0,5 | 64,9 | 125 | 6 | 1.251 |
+
+**Öneri: + iç içe A-0,5 (yedek, daha agresif). Neden ana seçenek değil?**
+
+| | Karede aday | Kalabalık | Görünüm kaybı | Levha kaybı | Kutu oturuşu |
+|---|---|---|---|---|---|
+| Bugünkü ayar | 165,9 | 292,2 | — | — | — |
+| Büyük kutu 0.9 + renk 0,1 | 66,7 (**−99,2**) | 104,1 (−188,1) | 8 | 0 | 502 |
+| + iç içe A-0,5 | 49,2 | 73,0 | 144 | 2 | 1.223 |
+| **İç içenin ek katkısı** | **−17,5** | **−31,1** | **+136** | **+2** | +721 |
+
+- Düşüşün %85'ini (99,2 / 116,7) iç içe olmadan da elde ediyoruz. Kaybın %94'ü (136 / 144) iç içeden geliyor.
+- Ek kazanç ~+1,0 / +1,9 ms (17,5 × 0,064 ve 31,1 × 0,064, HESAP; kapı açıkken daha az).
+- Kare başına bulma train'de 2,44 puan daha düşük.
+- 136 bir görünüm sayısı:
+  - 2 levhanın bütün görünümleri gidiyor; bu levhalar hiç bulunamıyor.
+  - Kalan görünümlerin levhaları başka karelerde en az bir kez bulunuyor.
+  - Ayrımın tam dökümü çıkarılmadı, çünkü çıktı set başına ilk 5 kaybı yazıyor.
+- Ekibe etkisi (değerlendirme, ölçülmedi):
+  - kutu oturuşu 2,4 kat daha çok değişiyor;
+  - Alperen'in recall ve F1'i yeniden ölçülmeli;
+  - Ada'nın özellik dağılımı daha çok kayar;
+  - Ceren'in modelinin yeniden eğitilmesi gerekebilir.
+- **Ne zaman seçilir:** sırada ana seçenekten hemen sonra geliyor; ana seçenek yapılamazsa bu seçilir.
+  İçinde de renk filtresi olduğu için, renk filtresi uçtan uca kazandırmazsa bu da yapılamaz ve büyük kutu
+  0.9 tek başına seçilir.
+
+**Öneri: büyük kutu 0.9 tek başına (renge bağlı olmayan son seçenek). Neden ana seçenek değil?**
+
+| | Karede aday | Kalabalık | Net ort. / kalab. | Görünüm kaybı train / val | Levha kaybı train / val | Renge bağlı mı |
+|---|---|---|---|---|---|---|
+| Büyük kutu 0.9 + renk 0,1 | 66,7 | 104,1 | 2,0–3,2 / 7,7–8,9 ms | 8 / 3 | 0 / 1 | Evet |
+| Büyük kutu 0.9 tek başına | 125,6 | 217,6 | 2,6 / 4,8 ms | 1 / 2 | 0 / 0 | **Hayır** |
+
+- Train'de ve val'de sıfır levha kaybıyla geçen tek seçenek. Maliyeti yok.
+- Kapıyla örtüşmüyor: yalnızca neredeyse aynı kutunun kopyalarını siliyor. Bugün kapı aynı kutuyu 2–3 kez
+  değerlendiriyor.
+- Ama adayları yalnızca %24 azaltıyor. Kalabalık karelerde renk filtresinin katkısı olmadan kazanç daha küçük
+  (4,8 ms'ye karşı 7,7–8,9 ms).
+- **Ne zaman seçilir:** ana seçenek de 2. seçenek de yapılamazsa. Örneğin renk filtresi uçtan uca
+  kazandırmazsa ikisi birden düşer ve bu seçilir.
+
+**Kapıyla örtüşme (koddan).** `pipeline.py`'deki kapı şöyle çalışıyor:
+1. Her aday kesiliyor.
+2. Ada'nın HSV histogramı çıkarılıyor: H 16, S 8, V 8 kutu.
+3. RF "levha değil" diye ≥ 0,5 eminse aday HOG'a gitmiyor.
+
+`color.py`'de şöyle yazıyor: "hiz_30'u S ve V histogramları tanır". Yani kapı renge ve beyazlığa zaten bakıyor.
+Renk filtremizin attığı adayları kapı da atıyorsa kazanç HOG değil, yalnızca kesit + HSV + RF payı olur. O zaman
+renk maliyeti (3,18–4,37 ms) kazancı yiyebilir.
+
+Büyük kutu kuralında böyle bir örtüşme yok. Örtüşme oranı kapı modeliyle, kesin kazanç ise hedef makinede kapı
+açıkken açık/kapalı ölçümle görülecek.
+
+**Kaç seçenek denendi?**
+- Bütün karelerde 35 seçenek ölçüldü: tekrar silme 4, kutu seçme 6, iç içe 8, beyazlık 4, renk 5,
+  iç içe + renk 2, birleşim 6.
+- Ayrıca 10 karede bir örneklemeyle keşif yapıldı.
+- Sonuçlar görüldükten sonra eklenenler:
+  - renk eşikleri 0,1 / 0,2 / 0,3 (train dağılımı görüldükten sonra);
+  - iç içe + renk ile büyük kutu içeren birleşimler (önceki sonuçlar görüldükten sonra).
+  - Her biri kendi ölçümünden önce yazıldı.
+- Deneme sayısı arttıkça train'e uyma riski artıyor. Bu yüzden val'e bir kez bakıldı ve son sözü uçtan uca
+  ölçüm söyleyecek.
+
+**Değişen kod:** yalnızca `experiments/scripts/measure_filters.py`. Eklenen komutlar `candidate-counts`,
+`option-loss`, `white-dist`. `detect.py` ve JSON değişmedi. Seçilen seçenekler varsayılanı kapalı anahtarlar
+olarak ayrıca eklenecek.
+
+**Bilinen durum:**
+- Ölçümler 2 haritada (Town07, Town15), 6 hava setinde yapıldı. Trafik ve gece yok. Renk eşikleri farklı
+  ışıkta kayabilir.
+- Renk maliyeti çalıştırmadan çalıştırmaya oynuyor (3,18–4,37 ms). `detect()` içinde kırmızı ve mavi maskeler
+  zaten hesaplanıyor; yeniden kullanılırsa maliyet düşebilir (ölçülmedi).
+- 30 grubunda renk zayıf bir ipucu. Bunun işaretleri:
+  - 30 levhasının halkası ince, Dur'un beyaz yazısı ince;
+  - renk oranı 0,002 olan tek bir 30 levhası var;
+  - val'de kaybolan levha da bir 30.
+- Kalıcı çözüm adayları kaynağında azaltmak olabilir: şekil ipuçları ya da MSER küçük / kenar işleri.
+  Denenmedi.
+- Sınıflandırıcıya etkisi (kutu oturuşundaki değişim) ölçülmedi; uçtan uca hatta görülecek.
+
 ## 8. Hava koşullarında karşılaştırma
 
 Tartışmalı seçenekler 6 sette ölçüldü. Her sette **aynı ayar levhaları** (train + val) kullanıldı;
@@ -712,8 +1054,20 @@ python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10
 python experiments/scripts/measure_filters.py speed --set ClearNoon_b0 --step 10 --msers d5:5,60,50000,1 a100:3,100,50000,1 a200:3,200,50000,1 yarim:3,60,50000,0.5 ucdortte:3,60,50000,0.75 karma:3,60,50000,0.5,1
 python experiments/scripts/measure_filters.py variant-loss --set <set> --name <ad> --mser <delta,min_area,max_area,scale[,1=karma]>
 python experiments/scripts/measure_filters.py variant-summary
+python experiments/scripts/measure_filters.py candidate-counts --step 10
+python -u experiments/scripts/measure_filters.py option-loss --dedupe-ious 0.97 0.9 0.85 0.8 0.7
+python -u experiments/scripts/measure_filters.py option-loss --dedupe-ious 0.97 --keep-larger 0.9 0.8 0.7 --keep-smaller 0.9 0.8 0.7
+python -u experiments/scripts/measure_filters.py option-loss --dedupe-ious 0.97 --inner 0.5 0.25 0.1 0 --outer 0.5 0.25 0.1 0
+python experiments/scripts/measure_filters.py white-dist --step 10 --defs 20,100 40,90
+python -u experiments/scripts/measure_filters.py option-loss --dedupe-ious 0.97 --white 20,100,0.005 20,100,0.01 40,90,0.005 40,90,0.01
+python experiments/scripts/measure_filters.py white-dist --step 10 --defs renk
+python -u experiments/scripts/measure_filters.py option-loss --dedupe-ious 0.97 --color 0.005 0.01 0.1 0.2 0.3
+python -u experiments/scripts/measure_filters.py option-loss --dedupe-ious 0.97 --combo "tekrar07_disHepsi_beyaz20:tekrar=0.7;dis=0;beyaz=20,100,0.01" "tekrar09_beyaz40:tekrar=0.9;beyaz=40,90,0.005" "tekrar09_beyaz40_ic05:tekrar=0.9;beyaz=40,90,0.005;ic=0.5"
+python -u experiments/scripts/measure_filters.py option-loss --dedupe-ious 0.97 --color 0.005 0.1 --combo "icRenk05:ic_renk=0.5;ic_esik=0.1" "icRenk025:ic_renk=0.25;ic_esik=0.1" "buyuk09_renk01:buyuk=0.9;renk=0.1" "buyuk09_renk0005:buyuk=0.9;renk=0.005" "buyuk09_renk01_ic05:buyuk=0.9;renk=0.1;ic=0.5"
+python -u experiments/scripts/measure_filters.py option-loss --keep-larger 0.9 --combo "buyuk09_renk01:buyuk=0.9;renk=0.1" "buyuk09_renk01_ic05:buyuk=0.9;renk=0.1;ic=0.5" --show-val
 python experiments/scripts/measure_filters.py verify
 ```
+`--show-val` yalnızca seçimden sonraki son kontrol içindir; keşifte val gösterilmez.
 Yokuş benzetimleri ve görünüm görünüm karşılaştırma ayrı analiz betikleriyle yapıldı (repoda değil).
 
 `verify`, JSON'daki filtreler ya da `src/image_processing/detect.py` her değiştiğinde yeniden çalıştırılır:
