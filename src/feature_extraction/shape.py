@@ -34,6 +34,7 @@ Kullanım:
   .venv\\Scripts\\python.exe -m src.feature_extraction.shape kesit1.png kesit2.png
 """
 import argparse
+import math
 
 import cv2
 import numpy as np
@@ -56,12 +57,19 @@ MAX_CORNERS = 10
 MIN_AREA = 0.02        # konturun en az 64x64'ün %2'si kadar olması (gürültüyü eler)
 
 
+# Ton tablosu: _HUE_LUT[h] = 255 ise h tonu kırmızı ya da mavi. Üç ayrı inRange yerine
+# tek tablo bakışı + tek S/V eşiği (aynı maske, ~2 kat hızlı).
+_HUE_LUT = np.zeros(256, np.uint8)
+for _lo, _hi in RED_H + BLUE_H:
+    _HUE_LUT[_lo:_hi + 1] = 255
+_CLOSE_KERNEL = np.ones((3, 3), np.uint8)
+
+
 def _color_mask(hsv):
-    """Kırmızı ∪ mavi piksel maskesi (uint8 0/255)."""
-    mask = np.zeros(hsv.shape[:2], np.uint8)
-    for lo, hi in RED_H + BLUE_H:
-        mask |= cv2.inRange(hsv, (lo, S_MIN, V_MIN), (hi, 255, 255))
-    return mask
+    """Kırmızı ∪ mavi piksel maskesi (uint8 0/255): tonu uygun VE S ≥ S_MIN VE V ≥ V_MIN."""
+    hue_ok = cv2.LUT(cv2.extractChannel(hsv, 0), _HUE_LUT)
+    sv_ok = cv2.inRange(hsv, (0, S_MIN, V_MIN), (255, 255, 255))
+    return cv2.bitwise_and(hue_ok, sv_ok)
 
 
 def _otsu_mask(bgr):
@@ -83,16 +91,21 @@ def find_contour(crop_img):
     if cv2.countNonZero(mask) < min_px:
         mask, source = _otsu_mask(bgr), "otsu"
     # Küçük kopuklukları kapat (ince kırmızı çerçeve bulanıkta kesik çıkabilir)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _CLOSE_KERNEL)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     parts = [c for c in contours if cv2.contourArea(c) >= min_px]
     if not parts:
         return bgr, None, source, 0.0
-    hull = cv2.convexHull(np.vstack(parts))
-    # Renkli alan: seçilen parçaların içindeki maske pikselleri (dolu çizilip sayılır)
-    sel = np.zeros_like(mask)
-    cv2.drawContours(sel, parts, -1, 255, -1)
-    colored = float(cv2.countNonZero(cv2.bitwise_and(sel, mask)))
+    hull = cv2.convexHull(parts[0] if len(parts) == 1 else np.vstack(parts))
+    # Renkli alan: seçilen parçaların içindeki maske pikselleri.
+    if len(parts) == len(contours):
+        # Hiç parça elenmediyse her maske pikseli bir parçanın içindedir: doğrudan say
+        colored = float(cv2.countNonZero(mask))
+    else:
+        # Küçük parçalar elendiyse: seçilenleri dolu çizip maskeyle kesiştir
+        sel = np.zeros_like(mask)
+        cv2.drawContours(sel, parts, -1, 255, -1)
+        colored = float(cv2.countNonZero(cv2.bitwise_and(sel, mask)))
     return bgr, hull, source, colored
 
 
@@ -115,7 +128,11 @@ def shape_features(contour, colored_area=0.0):
         (cy - y) / h,
         1.0,
     ]
-    return np.nan_to_num(np.array(vec, np.float32))
+    # Bölmeler sıfıra karşı korumalı; yine de NaN/sonsuz çıkarsa 0'a çevir.
+    # (Önce ucuz Python kontrolü: np.nan_to_num her çağrıda ~5 µs tutuyordu.)
+    if not all(map(math.isfinite, vec)):
+        return np.nan_to_num(np.array(vec, np.float32))
+    return np.array(vec, np.float32)
 
 
 def extract_shape(crop_img):
