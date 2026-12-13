@@ -341,7 +341,7 @@ vec = extract_shape(crop)      # (7,) float32
 
 **Neden tek kontur yerine dışbükey örtü?** İlk denemede en büyük kontur alındı. Yaya levhasında beyaz üçgen mavi kareyi parçalara ayırdığı için en büyük parça sadece bir köşe çıktı (`aspect` ~0,63, 3 köşe). 30 levhasında Otsu konturu tırtıklıydı. Tüm büyük parçaları saran örtü ikisini de düzeltti: Yaya'da 828 kesitin 817'si 4 köşe, 30'da 1.248'in 1.173'ü 4 köşe. Bu yüzden `solidity`, "kontur / örtü" yerine "renkli alan / örtü" olarak tanımlandı.
 
-**Test:** 20–250 px, BGR / BGRA / gri, tamamen siyah / beyaz girişte uzunluk hep 7, NaN yok. Kesit başına ~0,1 ms. Sadece **train** levhalarında (≥ 20 px, 5.574 kesit) sınıf ortalamaları:
+**Test:** 20–250 px, BGR / BGRA / gri, tamamen siyah / beyaz girişte uzunluk hep 7, NaN yok. Kesit başına ~0,09 ms (hızlandırma sonrası ~0,065 ms, aşağıya bkz.). Sadece **train** levhalarında (≥ 20 px, 5.574 kesit) sınıf ortalamaları:
 
 | Sınıf | aspect | extent | solidity | circularity | corners | tri_dir |
 |---|---|---|---|---|---|---|
@@ -354,6 +354,13 @@ vec = extract_shape(crop)      # (7,) float32
 - **`tri_dir` Yol Ver ile Kasis'i neredeyse kusursuz ayırır:** Yol Ver'in %99,6'sı 0,5'in altında, Kasis'in %99,9'u üstünde. Renkte birbirine en çok karışan iki sınıfın ayrımı bu özellikle yapılır.
 - **`corners` üçgenlerde güvenilir değil** (Kaan'ın gözlemiyle aynı): kesit kutusu sivri uçları kestiği için üçgenlerin ~%40'ı 4 köşe çıkar. Sekizgen (Dur) ile 4 köşeliler arasında ise iyi ayırır.
 - 30 levhasının %98'i Otsu ile bulunur; 13 kesitte (%1) dış hat bulunamadı (`found` = 0).
+
+**Hızlandırma (çıktı birebir aynı):** 0,088 → ~0,065 ms/kesit.
+- Renk maskesi: üç ayrı `inRange` + birleştirme yerine **ton tablosu** (`cv2.LUT`, 256 elemanlı: "bu ton kırmızı/mavi mi?") + tek S/V eşiği. 18,5 → 8,6 µs.
+- Renkli alan: hiçbir parça elenmediyse (çoğu kesit) seçilenleri çizip kesiştirmek yerine maskedeki pikseller doğrudan sayılır.
+- `np.nan_to_num` (her çağrıda ~5 µs) sadece gerçekten NaN/sonsuz varsa çalışır.
+- Test: `.venv\Scripts\python.exe -m test.test_shape` (değişen parçalar eski yöntemlerle 200 kesitte aynı; uzunluk/NaN; yapay şekillerde köşe sayısı ve üçgen yönü).
+- Kalan ~65 µs çoğunlukla zorunlu OpenCV çağrılarıdır (boyutlandırma + HSV ~17 µs, kapanış + kontur ~13 µs). 0,05 hedefi için `hsv` grubuyla aynı 64 x 64 HSV görüntüsü paylaşılabilir; kaskad kapısı adayların %95'ini elediği için (kare başına ~2 ms) şimdilik gerekli görülmedi.
 
 ---
 
@@ -482,11 +489,36 @@ Görselleştirme: `python -m src.feature_extraction.hog levha.png` → `experime
 
 **Not:** OpenCV 5'te `cv2.HOGDescriptor` ana paketten çıkarıldı (`requirements.txt`'te `opencv-python` sürümü sabit değil) ve scikit-image kurulu değil. Bu yüzden HOG, ek paket gerektirmeden NumPy ile yazıldı.
 
-**Test (433 test kesiti, 5 sınıf):** Hepsi 1764 uzunlukta vektör verdi, NaN yok, değerler 0–0.78 arası, her blok normu ≤ 1. Kesit başına ~0.7 ms. Yapay görüntülerle yön kontrolü yapıldı (dikey kenar → 0°/180° kutuları, yatay kenar → 90° kutusu).
+**Test (433 test kesiti, 5 sınıf):** Hepsi 1764 uzunlukta vektör verdi, NaN yok, değerler 0–0.78 arası, her blok normu ≤ 1. Kesit başına ~0.7 ms (hızlandırma sonrası ~0,18 ms, aşağıya bkz.). Yapay görüntülerle yön kontrolü yapıldı (dikey kenar → 0°/180° kutuları, yatay kenar → 90° kutusu).
 
 **Örnek görselleştirme:** `experiments/results/hog/hog_ornekler.png` (her sınıftan bir kesit). Dur'da sekizgen kenarı ve harf dikeyleri, 30'da rakam kıvrımları, üçgenlerde kenar yönleri (Yol Ver ters, Kasis ve Yaya düz) açıkça görülüyor.
 
 **Gözlem:** Gri dönüşümde kırmızı zemin ile beyaz yazı arasındaki fark azalıyor (Yol Ver'deki "YIELD" yazısı zayıf çıkıyor). Renk bilgisi HSV histogramından gelecek.
+
+#### Hızlandırma (çıktı değişmeden)
+
+Hat kare başına ≤ 50 ms hedefliyor; HOG aday başına 0,73 ms ile özellik aşamasının darboğazıydı. Aynı vektörü veren, daha hızlı bir hesap yazıldı:
+
+| Değişiklik | Eski | Yeni |
+|---|---|---|
+| Hücre histogramı | `np.add.at` (her oy tek tek) | `np.bincount` (tüm oylar tek geçişte) |
+| Bloklar (7 x 7) | 49 turluk Python döngüsü | 4 kaydırılmış dilim yan yana → `(N, 7, 7, 36)`, tek seferde L2-Hys |
+| Gradyan | `cv2.filter2D` (kesit kesit) | NumPy dilimleme, tüm kesitler için birden (aynı [-1, 0, 1], kenarda tekrar) |
+| Toplu çağrı | `extract_hog_batch` içeride döngü | `(N, 64, 64)` dizi; gradyan, histogram, bloklar hepsi birden |
+
+**Doğruluk testi** (`.venv\Scripts\python.exe -m test.test_hog`): Eski kodun dondurulmuş kopyasıyla 100 rastgele (20–250 px, BGR / BGRA / gri, düz siyah / beyaz) ve 100 gerçek kesitte karşılaştırıldı. En büyük fark **1,5e-07** (sınır 1e-5). Eğitilmiş modeller etkilenmez.
+
+**Hız** (`.venv\Scripts\python.exe -m src.feature_extraction.features --limit 1000`, ms/kesit):
+
+| Özellik | Boyut | Tekli | Toplu (30'luk) | Toplu (1000) |
+|---|---|---|---|---|
+| hog (önce: 0,73) | 1764 | **0,18** | 0,22 | 0,24 |
+| hsv | 32 | 0,03 | 0,03 | 0,03 |
+| shape (önce 0,09) | 7 | 0,07 | 0,07 | 0,07 |
+| hog + hsv + shape | 1803 | 0,30 | 0,32 | 0,33 |
+
+- HOG **~4 kat** hızlandı; hedef (aday başına ≤ 0,3 ms) karşılandı. 30 adaylı bir karede HOG ~6 ms, üç grup birlikte ~10 ms.
+- **Toplu çağrının ek kazancı yok** (hatta biraz yavaş): Python yükü artık küçük; kalan süre piksel başına hesaptan geliyor ve büyük ara diziler işlemci önbelleğine sığmadığı için grup büyüdükçe biraz yavaşlıyor. Tek bincount ve kesit kesit histogram denendi, %5–15'ten fazla kazandırmadı. Hat için tekli ya da toplu çağrı fark etmez; `extract_features_batch` tek satırda tüm adayları verir.
 
 ---
 
