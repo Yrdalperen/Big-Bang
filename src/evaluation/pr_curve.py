@@ -21,6 +21,7 @@ Kullanım (repo kökünden):
   python -m src.evaluation.pr_curve negbal_log --gallery 40 --gallery-class 5
 """
 import argparse
+import sys
 import csv
 import json
 import statistics
@@ -266,4 +267,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     main()
