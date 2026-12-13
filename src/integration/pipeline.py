@@ -41,6 +41,7 @@ RAW_DIR = Path("data/raw")
 MODELS_DIR = Path("experiments/models")
 RESULTS_DIR = Path("experiments/results/pipeline")
 STAGES = ("detect", "features", "predict")
+GATE_TAU = 0.5   # kapının "levha değil" güveni bunu geçerse aday atılır (cascade_eval ile seçildi)
 
 # Çizim renkleri (BGR), sınıf numarasına göre
 COLORS = {1: (40, 40, 220), 2: (0, 140, 255), 3: (200, 200, 200),
@@ -58,13 +59,15 @@ def load_model(name):
     return model, meta
 
 
-# ---------------------------------------------------------------- tek kare
 def run_frame(img, signs, detect, model, features, min_side, min_conf, log=None,
-              nms_iou=NMS_IOU, nms_contain=NMS_CONTAIN):
+              nms_iou=NMS_IOU, nms_contain=NMS_CONTAIN, gate=None, gate_tau=GATE_TAU):
     """Bir kareyi hattan geçirir. Dönüş: (sonuçlar, aday sayısı, süreler ms).
     sonuç: {"box", "cls", "conf"} (sınıf 0 ve düşük güvenliler atılmış, sonra NMS).
     log: liste verilirse, eşik, sınıf 0 elemesi ve NMS'ten ÖNCEKİ bütün tahminler buna eklenir.
-    nms_iou: 0 ya da daha küçükse NMS uygulanmaz."""
+    nms_iou: 0 ya da daha küçükse NMS uygulanmaz.
+    gate: (model, özellik adları) verilirse kaskad: önce ucuz kapı (ör. sadece HSV),
+          "levha değil" güveni >= gate_tau olan aday pahalı özelliklere hiç gitmez.
+          Kapı süresi "features" içinde sayılır."""
     t = {}
     t0 = time.perf_counter()
     cands = [list(map(float, b)) for b in detect(img, signs)]
@@ -72,13 +75,20 @@ def run_frame(img, signs, detect, model, features, min_side, min_conf, log=None,
     t["detect"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
-    boxes, X = [], []
+    boxes, crops = [], []
     for b in cands:
         c = crop(img, b)
-        if c is None:
-            continue
-        boxes.append(b)
-        X.append(extract_features(c, features))
+        if c is not None:
+            boxes.append(b)
+            crops.append(c)
+    if gate is not None and crops:
+        g_model, g_features = gate
+        Xg = np.array([extract_features(c, g_features) for c in crops])
+        i0 = list(g_model.model.classes_).index(0)          # "levha değil" sütunu
+        keep = g_model.model.predict_proba(Xg)[:, i0] < gate_tau
+        boxes = [b for b, k in zip(boxes, keep) if k]
+        crops = [c for c, k in zip(crops, keep) if k]
+    X = [extract_features(c, features) for c in crops]
     t["features"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
@@ -95,7 +105,6 @@ def run_frame(img, signs, detect, model, features, min_side, min_conf, log=None,
             out = [out[i] for i in keep]
     t["predict"] = time.perf_counter() - t0
     return out, len(cands), {k: v * 1000 for k, v in t.items()}
-
 
 def score_frame(gt, ignore, preds, thr, min_side):
     """Uçtan uca TP/FP/FN + eşleşen (gerçek, tahmin) sınıf çiftleri."""
@@ -151,9 +160,16 @@ def main(argv=None):
                    help="NMS: bu kadar örtüşen tahminlerden en emini kalır (0 = NMS kapalı)")
     p.add_argument("--nms-contain", type=float, default=NMS_CONTAIN,
                    help="NMS: küçük kutunun bu oranı büyüğün içindeyse de aynı nesne sayılır")
+    p.add_argument("--gate", default=None, help="kaskad kapısı modeli (ör. rf_gate_hsv); boşsa kapı yok")
+    p.add_argument("--gate-tau", type=float, default=GATE_TAU,
+                   help="kapı eşiği: 'levha değil' güveni bunu geçen aday elenir")
     args = p.parse_args(argv)
 
     model, meta = load_model(args.model)
+    gate = None
+    if args.gate:
+        g_model, g_meta = load_model(args.gate)
+        gate = (g_model, g_meta["features"])
     detect = load_detector(args.detector)
     parts = {"train", "val"} if args.part == "trainval" else {args.part}
     if parts & set(meta["trained_on"]["parts"]):
@@ -191,7 +207,8 @@ def main(argv=None):
             raw = [] if log_file else None
             preds, n_cand, t = run_frame(img, signs, detect, model, meta["features"],
                                          args.min_side, args.min_conf, log=raw,
-                                         nms_iou=args.nms_iou, nms_contain=args.nms_contain)
+                                         nms_iou=args.nms_iou, nms_contain=args.nms_contain,
+                                         gate=gate, gate_tau=args.gate_tau)
             if log_file:
                 # Levha sınıfı tahminlerinin hepsi + levhaya değen sınıf 0 tahminleri
                 boxes = [s["box"] for s in signs]
@@ -255,7 +272,7 @@ def main(argv=None):
 
     result = {"model": args.model, "model_meta": meta, "detector": args.detector,
               "part": args.part, "weather": args.weather, "blur": args.blur,
-              "min_conf": args.min_conf, "nms": [args.nms_iou, args.nms_contain], "step": args.step, "frames": len(rows),
+              "min_conf": args.min_conf, "nms": [args.nms_iou, args.nms_contain],"gate": [args.gate, args.gate_tau], "step": args.step, "frames": len(rows),
               "groups": summary,
               "confusion": {f"{SINIF_ADLARI[a]} -> {SINIF_ADLARI[b]}": v
                             for (a, b), v in sorted(confusion.items())},
