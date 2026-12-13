@@ -45,6 +45,8 @@ def overlay(img, lines):
         cv2.putText(img, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2, cv2.LINE_AA)
 
 
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="Canlı tespit (CARLA)")
     p.add_argument("--model", required=True, help="experiments/models/<ad> (uzantısız)")
@@ -67,6 +69,8 @@ def main(argv=None):
     p.add_argument("--gate-tau", type=float, default=GATE_TAU)
     p.add_argument("--no-pipeline", action="store_true",
                    help="CARLA ile hattı sırayla çalıştır (eski davranış, karşılaştırma için)")
+    p.add_argument("--no-spectator", action="store_true",
+                   help="CARLA penceresindeki izleyiciyi araca taşıma (-RenderOffScreen ile kullanılır)")
     args = p.parse_args(argv)
 
     if args.detector == "oracle":
@@ -87,6 +91,16 @@ def main(argv=None):
     random.seed(args.seed)
     client = carla.Client(args.host, args.port)
     client.set_timeout(60.0)
+    def timed_tick():
+        """Bir sonraki kareyi üretir ve görüntü elimize geçene kadarki süreyi ölçer (ms).
+        world.tick() sadece simülasyon adımını bitirince döner; kameranın çizimi sonra gelir.
+        Bu yüzden görüntü kuyruğa düşene kadar bekliyoruz: 'kare hazır' süresi bu."""
+        t0 = time.perf_counter()
+        world.tick()
+        img = images.get(timeout=5.0)
+        return 1000 * (time.perf_counter() - t0), img
+
+    tick_ms = total_tick = 0.0            # bu ikisi fonksiyonun DIŞINDA: döngü bunları kullanıyor
     world = client.get_world()
     if not (args.no_reload and world.get_map().name.endswith(args.map)):
         print(f"{args.map} yükleniyor...")
@@ -129,6 +143,8 @@ def main(argv=None):
         vehicle.set_autopilot(True, tm.get_port())
                 # Trafik: kırmızı araçlar levhalarla aynı renk maskesine düşebilir; canlıda bunu görmek istiyoruz
         if args.traffic:
+            tm.set_hybrid_physics_mode(True)     # sadece bizim aracın yakınında tam fizik
+            tm.set_hybrid_physics_radius(70.0)   # metre; kameranın levha gördüğü mesafeden fazla
             npc_bps = [bp for bp in bp_lib.filter("vehicle.*")
                        if int(bp.get_attribute("number_of_wheels")) == 4]
             free = [sp for sp in spawn_points if sp.location.distance(vehicle.get_location()) > 10]
@@ -178,7 +194,8 @@ def main(argv=None):
 
             # 1) Bu karenin (N) bilgilerini CARLA ilerlemeden ÖNCE oku: tick arka planda
             #    çalışırken CARLA'ya ikinci bir yerden soru sormuyoruz
-            spectator.set_transform(camera.get_transform())
+            if not args.no_spectator:
+                spectator.set_transform(camera.get_transform())
             v = vehicle.get_velocity()
             kmh = 3.6 * (v.x**2 + v.y**2 + v.z**2) ** 0.5
             pitch = vehicle.get_transform().rotation.pitch   # derece; + yokuş yukarı
@@ -188,8 +205,7 @@ def main(argv=None):
 
             # 2) Boru hattı: CARLA bir sonraki kareyi (N+1) arka planda üretirken biz N'i işleriz
             if not args.no_pipeline:
-                pending = ticker.submit(world.tick)
-
+                pending = ticker.submit(timed_tick)
             preds, n_cand, t = run_frame(bgr, [], detect, model, meta["features"],
                                          args.min_side, args.min_conf,
                                          gate=gate, gate_tau=args.gate_tau)
@@ -201,8 +217,8 @@ def main(argv=None):
             overlay(vis, [
                 f"hat: {ms:5.1f} ms   ort: {total_ms / n:5.1f} ms   akis: {fps_real:4.1f} FPS",
                 f"detect {t['detect']:.0f} | features {t['features']:.0f} | predict {t['predict']:.0f}"
-                f" | ekran {disp_ms:.0f} | carla bekleme {wait_ms:.0f} ms",
-                f"aday: {n_cand}   levha: {len(preds)}   hiz: {kmh:4.0f} km/s   egim: {pitch:+5.1f} deg",
+                f" | ekran {disp_ms:.0f} | carla bekleme {wait_ms:.0f} | carla uretim {tick_ms:.0f} ms",
+                f"aday: {n_cand}   levha: {len(preds)}   hiz: {kmh:4.0f} km/s   egim: {pitch:+5.1f} deg"
             ])
             if writer is not None:
                 writer.write(vis)
@@ -219,23 +235,24 @@ def main(argv=None):
                 write_image(shot, vis)
                 print(f"Kaydedildi: {shot}")
 
-            # 3) Sonraki kareye geç
             if args.no_pipeline:
                 world.tick()                  # sıralı: şimdi üret, bekle
+                image = images.get(timeout=5.0)
             else:
                 t_wait = time.perf_counter()
-                pending.result()              # boru hattı: zaten üretiliyordu, bitmediyse bekle
+                tick_ms, image = pending.result()   # kare hazır süresi + görüntünün kendisi
                 wait_ms = 1000 * (time.perf_counter() - t_wait)
+                total_tick += tick_ms
                 total_wait += wait_ms
                 pending = None
-            image = images.get(timeout=5.0)
 
         wall = time.perf_counter() - t_wall
         print(f"\n{n} kare · hat ortalaması {total_ms / max(n, 1):.1f} ms · "
               f"gerçek akış {n / max(wall, 1e-6):.1f} FPS (CARLA dahil)")
         print(f"Eğim: en fazla {max_pitch:.1f}°, 4°'yi aşan kare: {steep} (%{100 * steep / max(n, 1):.1f})")
         print(f"Ortalama: ekran işleri {total_disp / max(n, 1):.1f} ms · "
-              f"CARLA bekleme {total_wait / max(n, 1):.1f} ms")
+              f"CARLA bekleme {total_wait / max(n, 1):.1f} ms · "
+              f"CARLA üretim {total_tick / max(n, 1):.1f} ms")
     finally:
         if pending is not None:               # arka planda yarım kalan tick varsa bitmesini bekle
             try:
@@ -255,6 +272,7 @@ def main(argv=None):
         if sys.platform == "win32":
             ctypes.windll.winmm.timeEndPeriod(1)   # zamanlayıcıyı eski haline bırak
         print("Temizlendi: CARLA eski ayarlarına döndü.")
+
 
 
 if __name__ == "__main__":
