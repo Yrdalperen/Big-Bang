@@ -81,6 +81,12 @@ def evaluate(frames, tau, args):
         tp, fp, fn = tp + a, fp + b, fn + c
     return tp, fp, fn, n_all, n_kept
 
+def trim(model, n):
+    """RF'nin ilk n ağacını bırakır. Ağaçlar birbirinden bağımsız eğitildiği için ilk n ağaç da
+    geçerli bir n ağaçlı orman olur: yeniden eğitmeden 'daha az ağaç ne kaybettirir?' sorusunu ölçeriz."""
+    if n and n < len(model.model.estimators_):
+        model.model.estimators_ = model.model.estimators_[:n]
+        model.model.n_estimators = n
 
 def main(argv=None):
     sys.stdout.reconfigure(encoding="utf-8")   # Windows'ta yönlendirilen çıktıda τ, ← gibi karakterler çökertmesin
@@ -95,10 +101,14 @@ def main(argv=None):
     p.add_argument("--min-side", type=float, default=20)
     p.add_argument("--iou", type=float, default=0.5)
     p.add_argument("--raw", default=str(RAW_DIR))
+    p.add_argument("--gate-trees", type=int, default=None, help="kapı RF'sinin ilk N ağacını kullan")
+    p.add_argument("--model-trees", type=int, default=None, help="asıl RF'nin ilk N ağacını kullan")
     args = p.parse_args(argv)
 
     model, meta = load_model(args.model)
     gate, gate_meta = load_model(args.gate)
+    trim(model, args.model_trees)
+    trim(gate, args.gate_trees)
     frames, ms_gate, ms_full = collect(args, model, meta, gate, gate_meta,
                                        load_detector(args.detector), load_split(SPLIT_FILE))
     n = len(frames)
