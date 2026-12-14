@@ -1045,6 +1045,53 @@ Gruplar `names` sırasıyla art arda eklenir; uzunluk sadece `names`'e bağlıd�
 
 Sadece 39 sayılık renk + şekil, 1796 sayılık HOG + renk kadar iyi. Üçü birlikte ClearNoon'da en iyisi; tüm koşullarda HOG + renk zaten %99,5'te olduğu için şekil ek kazanç getirmiyor (zarar da vermiyor). Ayrıntılı ablasyon Ceren ile yapılacak.
 
+#### Sınıf bazında: hangi özellik hangi levhada işe yarıyor?
+
+**Yöntem:** Tüm koşullar, yalnızca train + val, kısa kenar ≥ 20 px: 6.990 levha + 7.983 "levha değil" kesiti (`make_negatives --per-group 3`). Levha / rota gruplu 5 kat, bütün özelliklerde aynı katlar. RF 100 ağaç; SVM `C=4`, `gamma = 0,25 / özellik sayısı`. Tablolardaki F1, hem kaçırılan levhayı hem yanlış alarmı hesaba katar (1 en iyi).
+
+RF, sınıf başına F1:
+
+| Sınıf | hsv | shape | hsv + shape | hog | hog + hsv | hog + hsv + shape |
+|---|---|---|---|---|---|---|
+| Dur | 0,972 | 0,951 | **0,991** | 0,974 | 0,974 | 0,972 |
+| Yol Ver | 0,868 | 0,920 | 0,955 | 0,964 | **0,968** | 0,966 |
+| 30 | 0,928 | 0,834 | 0,953 | 0,972 | **0,976** | 0,974 |
+| Yaya geçidi | 0,936 | 0,911 | 0,961 | 0,984 | 0,984 | **0,986** |
+| Kasis | 0,870 | 0,891 | 0,951 | 0,978 | 0,979 | **0,980** |
+| Levha değil | 0,953 | 0,917 | 0,968 | 0,977 | **0,979** | 0,978 |
+
+SVM, sınıf başına F1:
+
+| Sınıf | hsv | shape | hsv + shape | hog | hog + hsv | hog + hsv + shape |
+|---|---|---|---|---|---|---|
+| Dur | 0,960 | 0,925 | **0,986** | 0,984 | **0,986** | **0,986** |
+| Yol Ver | 0,846 | 0,870 | 0,952 | 0,986 | **0,987** | **0,987** |
+| 30 | 0,857 | 0,698 | 0,923 | 0,985 | **0,986** | **0,986** |
+| Yaya geçidi | 0,868 | 0,739 | 0,940 | 0,990 | **0,991** | **0,991** |
+| Kasis | 0,820 | 0,817 | 0,952 | **0,985** | **0,985** | **0,985** |
+| Levha değil | 0,916 | 0,814 | 0,956 | 0,988 | **0,989** | **0,989** |
+
+Toplam hatalar (kaçırılan: levhaya "levha değil" denmesi; yanlış alarm: "levha değil" kesitine levha denmesi; karışma: bir levhanın başka levha sanılması):
+
+| Özellik | RF doğruluk | RF kaçırılan | RF yanlış alarm | RF karışma | SVM doğruluk | SVM kaçırılan | SVM yanlış alarm | SVM karışma |
+|---|---|---|---|---|---|---|---|---|
+| hsv (32) | 0,934 | 339 | 413 | 239 | 0,893 | 209 | 1.067 | 327 |
+| shape (7) | 0,910 | 617 | 697 | 38 | 0,812 | 329 | 2.278 | 202 |
+| hsv + shape (39) | 0,966 | 352 | 162 | 2 | 0,954 | 134 | 544 | 16 |
+| hog (1764) | 0,975 | 367 | 2 | 0 | 0,987 | 189 | 5 | 0 |
+| hog + hsv (1796) | 0,977 | 337 | 4 | 0 | 0,988 | 182 | 3 | 0 |
+| hog + hsv + shape (1803) | 0,976 | 352 | 2 | 0 | 0,988 | 179 | 3 | 0 |
+
+**Yorum:**
+- **Renk, Yol Ver ile Kasis'i karıştırıyor:** RF'de 188, SVM'de 250 kesit. İkisi de kırmızı çerçeveli üçgen olduğu için renk histogramları benziyor. Şekil eklenince bu sayı 2 ve 12 oluyor; büyük olasılıkla üçgenin yönü sayesinde (Yol Ver ters, Kasis düz).
+- **Şekil tek başına en çok 30'da zorlanıyor:** RF'de 299 "levha değil" kesiti 30 sanılıyor. Levha düz bir dikdörtgen; arka planda benzer şekiller çok.
+- **Renk + şekil birbirini tamamlıyor:** yalnızca 39 sayıyla her sınıfta tek başına renkten ve tek başına şekilden iyi.
+- **HOG levhaları birbirine hiç karıştırmıyor** ve yanlış alarmı çok az. Kalan hataların neredeyse tamamı kaçırılan levha.
+- **HOG + renge şekil eklemek belirgin bir kazanç getirmiyor.** Ceren'in HOG + HSV seçimiyle uyumlu.
+- Yukarıdaki 5 sınıflı deneyde hsv + shape, HOG + HSV'ye yakındı. "Levha değil" sınıfı eklenince fark açılıyor; asıl zorluk levhaları birbirinden değil, arka plandan ayırmak.
+
+**Denenebilecek fikir:** Hattaki ön eleme yalnızca renk kullanıyor. Bu deneyde şekil eklemek RF'nin yanlış alarmını 413'ten 162'ye indiriyor, ama kaçırılan levhayı azaltmıyor (339 → 352) ve aday başına şekil hesabı süresi ekliyor. Ön elemenin kendi eşiğiyle ve uçtan uca **ölçülmedi**; ölçülmeden değiştirilmemeli.
+
 ### 13.2. Özellik Normalizasyonu
 
 Farklı yöntemlerden elde edilen özellikler farklı değer aralıklarına sahip olabilir.
