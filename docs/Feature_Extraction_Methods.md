@@ -520,6 +520,37 @@ Hat kare başına ≤ 50 ms hedefliyor; HOG aday başına 0,73 ms ile özellik a
 - HOG **~4 kat** hızlandı; hedef (aday başına ≤ 0,3 ms) karşılandı. 30 adaylı bir karede HOG ~6 ms, üç grup birlikte ~10 ms.
 - **Toplu çağrının ek kazancı yok** (hatta biraz yavaş): Python yükü artık küçük; kalan süre piksel başına hesaptan geliyor ve büyük ara diziler işlemci önbelleğine sığmadığı için grup büyüdükçe biraz yavaşlıyor. Tek bincount ve kesit kesit histogram denendi, %5–15'ten fazla kazandırmadı. Hat için tekli ya da toplu çağrı fark etmez; `extract_features_batch` tek satırda tüm adayları verir.
 
+#### Küçük kesitlerde HOG (20 / 30 px)
+
+Kaan'ın sorusu: sınıflandırıcı 20–30 px'lik adaylarda ne kadar güvenilir? Özellik tarafından katkı: küçük bir kesit 64 x 64'e **büyütüldüğünde** HOG neye benziyor ve büyütme yöntemi fark ediyor mu?
+
+**Yöntem:** Sadece **train** levhalarından kısa kenarı 60–120 px olan 1.020 kesit (her sınıftan ≤ 300) 60 x 60'a getirildi; uzaktan görünüşü taklit etmek için 30, 20 ve 15 px'e küçültüldü (INTER_AREA), sonra farklı yöntemlerle 64 x 64'e büyütülüp HOG'u çıkarıldı. Böylece aynı levhanın tek farkı boyut olur. İki ölçü:
+- **60 px ile benzerlik:** küçük hâlin HOG'u ile 60 px hâlinin HOG'u arasındaki kosinüs benzerliği (1 = aynı).
+- **Merkez doğruluğu:** sınıf merkezleri 60 px HOG'larından; küçük hâller en yakın merkeze atanır (bilgi kaybının kaba ölçüsü, sınıflandırıcı değil).
+
+| Boyut | Büyütme | 60 px ile benzerlik | Merkez doğruluğu |
+|---|---|---|---|
+| 60 | LINEAR (şu anki) | 1,000 | 1,000 |
+| 30 | **LINEAR (şu anki)** | 0,966 | 1,000 |
+| 30 | CUBIC | 0,975 | 1,000 |
+| 30 | AREA | 0,938 | 0,997 |
+| 20 | **LINEAR (şu anki)** | 0,910 | 0,995 |
+| 20 | CUBIC | **0,927** | 1,000 |
+| 20 | AREA | 0,837 | 0,966 |
+| 20 | NEAREST | 0,793 | 0,967 |
+| 15 | LINEAR (şu anki) | 0,859 | 0,992 |
+| 15 | CUBIC | 0,881 | 0,996 |
+
+**Görseller** (Drive'a, git'e değil): `experiments/results/hog/kucuk_kesit_boyut.png` (5 sınıf × 60 / 30 / 20 px, kesit ve HOG yan yana), `kucuk_kesit_yontem.png` (20 px'te LINEAR / CUBIC / AREA).
+
+**Gözlemler:**
+- **Dış hat 20 px'te de korunuyor:** sekizgen, ters / düz üçgen ve kare çerçevenin HOG çizgileri 60 px'tekiyle neredeyse aynı. **İnce ayrıntı kayboluyor:** "YIELD" ve "SPEED LIMIT" yazıları ile yaya figürü 20 px'te seçilmiyor; 30 rakamı hâlâ okunuyor.
+- **AREA ve NEAREST büyütmede kötü:** pikselleri kare kare tekrar ettiği için çapraz kenarları merdivene çeviriyor; HOG'da sahte yatay/dikey çizgiler çıkıyor (benzerlik 0,84 / 0,79).
+- **CUBIC, LINEAR'dan biraz daha iyi** (20 px'te 0,910 → 0,927); fark küçük.
+- **Sınır:** Bu deney ideal küçültme. Gerçek küçük adaylarda bulanıklık, gürültü, JPEG ve kutu kayması da var; asıl cevap Ceren'in boyuta göre doğruluk tablosu.
+
+**Öneri:** Büyütme yöntemi şimdilik **değiştirilmemeli**: küçük kesitlerde HOG içeriğini değiştirir ve eğitilmiş modellerin yeniden eğitilmesi gerekir (kural: değişirse yeni isimle, ör. `"hog_cubic"`). Ceren'in tablosunda 20–30 px doğruluğu belirgin düşükse, CUBIC ayrı isimle eklenip o aralıkta karşılaştırılabilir.
+
 ---
 
 ## 5. LBP (Local Binary Pattern)
