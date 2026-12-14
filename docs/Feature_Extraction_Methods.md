@@ -136,6 +136,44 @@ vec = extract_hsv(crop)      # (32,) float32 = [H(16) | S(8) | V(8)]
 
 **Deney (RF, ClearNoon b0, train+val gruplu CV):** Sadece renkle doğruluk, önceki geçici H-histogramına (32 kutu, sadece H) göre **0,889 → 0,934**. HOG + HSV birlikte 0,992 (HOG baskın).
 
+#### Hava ve blur dayanıklılığı
+
+**Soru:** Gün batımında ve yağmurda renk histogramı kayıyor mu, bu doğruluğu bozuyor mu?
+
+**Yöntem:** Her ClearNoon (blur 0) kesiti, aynı levhanın diğer koşulda **aynı konumdan** çekilmiş kesitiyle eşleştirildi: 153 levha, koşul başına ~1.165 çift, yalnızca train + val, kısa kenar ≥ 20 px. Kayma = histogramın yer değiştiren payı (toplam mutlak farkın yarısı).
+
+| ClearNoon'a göre | H kayması | S kayması | V kayması | HOG benzerliği (kosinüs) |
+|---|---|---|---|---|
+| ClearNoon, blur 0,45 | %4 | %3 | %3 | 0,968 |
+| WetNoon | %4 | %5 | %3 | 0,989 |
+| CloudyNoon | %15 | %11 | %28 | 0,979 |
+| ClearSunset | %25 | %18 | %31 | 0,964 |
+| **HardRainNoon** | %39 | %25 | %44 | 0,928 |
+| *Aynı hava, komşu kare (doğal oynama)* | %9 | %9 | %11 | 0,906 |
+
+Son satır karşılaştırma içindir: hava değişmeden, aynı levhanın komşu karesinde (ortalama 2 m fark) görülen oynama.
+
+Doğruluk (RF, 5 levha sınıfı, sınıf 0 yok, levha-gruplu 5 kat; eğitimdeki levhalar ölçümde yok):
+
+| Eğitim | Özellik | ClearNoon | Blur 0,45 | WetNoon | CloudyNoon | ClearSunset | HardRainNoon |
+|---|---|---|---|---|---|---|---|
+| Sadece ClearNoon | Renk | 0,945 | 0,941 | 0,938 | 0,924 | 0,909 | 0,804 |
+| Sadece ClearNoon | Şekil | 0,959 | 0,958 | 0,960 | 0,968 | 0,962 | 0,967 |
+| Sadece ClearNoon | HOG | 0,994 | 0,992 | 0,996 | 0,995 | 0,997 | 0,988 |
+| Altı koşul | Renk | 0,937 | 0,941 | 0,938 | 0,947 | 0,929 | 0,964 |
+| Altı koşul | Şekil | 0,972 | 0,966 | 0,971 | 0,974 | 0,971 | 0,973 |
+| Altı koşul | HOG | 0,995 | 0,996 | 0,995 | 0,997 | 0,996 | 0,993 |
+
+**Yorum:**
+- **Renk en çok şiddetli yağmurda kayıyor**, ardından gün batımı ve bulutlu hava geliyor. Blur ve ıslak zemindeki kayma doğal oynamanın altında.
+- **Yağmurda renkler soluyor:** doygunluk düşüyor, en parlak V kutuları boşalıyor, beyaz/gri alanların tonu maviye dönüyor. Kırmızıda H kaymasının bir kısmı, aynı kırmızının H çemberinin bir ucundan (0) diğerine (179) geçmesidir.
+- **Sadece ClearNoon ile eğitilen renk modeli yağmurda bozuluyor** (0,945 → 0,804); en çok Kasis (0,61) ve Yol Ver (0,68) etkileniyor. HOG ve şekil neredeyse değişmiyor.
+- **Altı koşulla eğitmek bunu düzeltiyor** (yağmurda 0,964). Bu durumda renk için en zayıf koşul ClearSunset; Ceren'in sınıf 0 dahil ölçümünde de öyle (`docs/Classification_Experiments.md`, Bölüm 6).
+
+**Karar:** Renk özelliği değişmeden kalsın; renk kullanan modeller tüm koşullarla eğitilsin. **Sınır:** Sınıf 0 bu ölçümde yok, bu yüzden sonuç yalnızca renk kullanan kapı (ön eleme) için doğrudan geçerli değildir.
+
+**Görseller** (Drive'a, git'e değil): `experiments/results/hog/` altında `hava_ornekler.png`, `hava_kayma.png`, `hava_dogruluk.png`, `hava_histogram.png` (sınıf başına renk histogramları).
+
 ---
 
 ## 3. Geometrik Özellik Çıkarımı
