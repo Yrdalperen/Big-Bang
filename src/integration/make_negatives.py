@@ -221,7 +221,10 @@ def main(argv=None):
                     "session": sess.name, "image": f"{sess.name}/rgb/{lf.stem}.jpg",
                     "map": meta.get("map"), "weather": meta.get("weather"),
                     "blur": float(meta.get("motion_blur", 0)), "frame": label.get("frame"),
-                    "key": f"bg@{sess.name}", "cls": 0,
+                    # Grup anahtarı = ROTA (harita + başlangıç noktası), oturum değil: aynı rota 6 hava
+                    # setinde ayrı oturum olarak kayıtlı. Oturum anahtarı aynı arka planı farklı CV
+                    # katlarına dağıtırdı (sızıntı). Rota anahtarıyla bir rotanın her havası aynı katta kalır.
+                    "key": f"bg@{meta.get('map')}_{meta.get('spawn')}", "cls": 0,
                     "x1": b[0], "y1": b[1], "x2": b[2], "y2": b[3],
                     "distance": "", "cos": "", "occlusion": "", "speed": label.get("speed"),
                     "part": args.part, "source": args.detector, "group": group,
