@@ -547,9 +547,27 @@ Kaan'ın sorusu: sınıflandırıcı 20–30 px'lik adaylarda ne kadar güvenili
 - **Dış hat 20 px'te de korunuyor:** sekizgen, ters / düz üçgen ve kare çerçevenin HOG çizgileri 60 px'tekiyle neredeyse aynı. **İnce ayrıntı kayboluyor:** "YIELD" ve "SPEED LIMIT" yazıları ile yaya figürü 20 px'te seçilmiyor; 30 rakamı hâlâ okunuyor.
 - **AREA ve NEAREST büyütmede kötü:** pikselleri kare kare tekrar ettiği için çapraz kenarları merdivene çeviriyor; HOG'da sahte yatay/dikey çizgiler çıkıyor (benzerlik 0,84 / 0,79).
 - **CUBIC, LINEAR'dan biraz daha iyi** (20 px'te 0,910 → 0,927); fark küçük.
-- **Sınır:** Bu deney ideal küçültme. Gerçek küçük adaylarda bulanıklık, gürültü, JPEG ve kutu kayması da var; asıl cevap Ceren'in boyuta göre doğruluk tablosu.
+- **Sınır:** Bu deney ideal küçültme. Gerçek küçük adaylarda bulanıklık, gürültü, JPEG ve kutu kayması da var; gerçek kutulardaki sonuç aşağıda.
 
-**Öneri:** Büyütme yöntemi şimdilik **değiştirilmemeli**: küçük kesitlerde HOG içeriğini değiştirir ve eğitilmiş modellerin yeniden eğitilmesi gerekir (kural: değişirse yeni isimle, ör. `"hog_cubic"`). Ceren'in tablosunda 20–30 px doğruluğu belirgin düşükse, CUBIC ayrı isimle eklenip o aralıkta karşılaştırılabilir.
+**Sınıflandırıcıdaki karşılığı:** Ceren'in gerçek kutulardaki ölçümü (`docs/Classification_Experiments.md`, Bölüm 3 ve 4.1; train+val, levha-gruplu 5 kat, HOG + HSV):
+
+| Boyut | RF, sınıf 0 yok | RF, sınıf 0 var | SVM, sınıf 0 var | KNN, sınıf 0 var |
+|---|---|---|---|---|
+| 20–25 px | 0,994 | 0,963 | 0,978 | 0,987 |
+| 25–30 px | 0,999 | 0,983 | 0,993 | 0,990 |
+| 30–40 px | 0,995 | 0,986 | 0,992 | 0,992 |
+| 40+ px | 0,997 | 0,980 | 0,986 | 0,989 |
+
+"Sınıf 0 yok" sütunu ≥ 10 px ile, diğerleri ≥ 20 px ile eğitildi; sütunlar arası farkın tamamı sınıf 0'dan gelmeyebilir.
+
+**Yorum:**
+- **Küçük levhalar birbirine çok az karışıyor.** Sınıf 0 yokken 20–25 px'te doğruluk 0,994, büyük kutulardan yalnızca 0,3 puan düşük. Görsellerle uyumlu: yazılar kaybolsa da sınıfları ayıran dış hat kalıyor.
+- **Zorluk "levha mı, değil mi" ayrımında.** Sınıf 0 eklenince en zayıf grup 20–25 px oluyor (RF 0,963). RF'nin HOG + HSV ile levhalar arası karışması 0; levhalardaki hataları "levha değil" diye kaçırma. Olası neden: iç ayrıntı silinince kalan basit dış hat, arka plandaki kenarlara daha çok benziyor. Bu bir yorumdur, ayrıca ölçülmedi.
+- **25 px ve üstünde boyut belirleyici değil:** 25–30 px, 40+ px kadar iyi.
+
+**Karar:**
+- 20 px eşiği kalsın. 15–20 px sınıf 0 yokken iyi (0,992), ama asıl zorluğun çıktığı sınıf 0'lı durumda ölçülmedi.
+- Büyütme yöntemi **LINEAR kalsın.** CUBIC'in HOG benzerliğindeki kazancı küçük (20 px'te +0,017) ve doğruluğa etkisi ölçülmedi; değiştirmek modellerin yeniden eğitilmesini gerektirir. 20–25 px'te kaçırma sorun olursa denenecek ilk şey, CUBIC'i ayrı isimle (`"hog_cubic"`) ekleyip sınıf 0 dahil bu aralıkta karşılaştırmak.
 
 ---
 
