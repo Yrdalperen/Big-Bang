@@ -92,4 +92,4 @@ for session in Path("data/processed").iterdir():
 
 - `preprocess()` CARLA'dan alınan 433 gerçek kesitte (5 sınıf, 15–254 px) hatasız çalıştı; bütün çıktılar 64×64, float32, 0–1.
 - `extract_crops` örnek bir oturumda denendi: klasör/dosya adları, `crops.json`, `--size`, `--overwrite` ve oturum bulunamama durumu.
-- Gözlem: 15 px civarı kesitler 64×64'e büyütülünce çok bulanık. Bu yüzden ekip kuralı: **kısa kenarı 20 px'ten küçük kesitler eğitime alınmaz** (`train_experiment` ile `--min-side 20` verilir; `train_model`'de varsayılan zaten 20).
+- Gözlem: 15 px civarı kesitler 64×64'e büyütülünce çok bulanık. Bu yüzden ekip kuralı: **kısa kenarı 20 px'ten küçük kesitler eğitime alınmaz** (`train_experiment` ve `train_model`'de `--min-side` varsayılanı 20; daha küçükleri ölçmek için ör. `--min-side 10` verilir).
