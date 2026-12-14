@@ -607,6 +607,36 @@ Kaan'ın sorusu: sınıflandırıcı 20–30 px'lik adaylarda ne kadar güvenili
 - 20 px eşiği kalsın. 15–20 px sınıf 0 yokken iyi (0,992), ama asıl zorluğun çıktığı sınıf 0'lı durumda ölçülmedi.
 - Büyütme yöntemi **LINEAR kalsın.** CUBIC'in HOG benzerliğindeki kazancı küçük (20 px'te +0,017) ve doğruluğa etkisi ölçülmedi; değiştirmek modellerin yeniden eğitilmesini gerektirir. 20–25 px'te kaçırma sorun olursa denenecek ilk şey, CUBIC'i ayrı isimle (`"hog_cubic"`) ekleyip sınıf 0 dahil bu aralıkta karşılaştırmak.
 
+#### Parametre seçimi: hücre 8 mi 4 mü, ölçek 64 mü 32 mi?
+
+**Yöntem:** HOG + HSV, tüm koşullar, yalnızca train + val, kısa kenar ≥ 20 px: 6.990 levha + 7.983 "levha değil" kesiti (`make_negatives --per-group 3`). Levha / rota gruplu 5 kat, bütün ayarlarda aynı katlar. Blok hep 2 x 2 hücre, adım 1 hücre, 9 yön. Fark, 64 / 8'e göredir; aralık, levha ve rota grupları yeniden örneklenerek bulundu (bootstrap). Süreler tek bilgisayarda ölçüldü.
+
+SVM (`C=4`, `gamma = 0,25 / özellik sayısı`):
+
+| Ölçek / hücre | HOG boyu | Doğruluk | Fark, puan [%95 aralık] | Kaçırılan | Yanlış alarm | 20–25 px levha | HardRain | HOG / aday | Tahmin / 10 aday |
+|---|---|---|---|---|---|---|---|---|---|
+| **64 / 8 (şu anki)** | 1764 | 0,988 | – | 182 | 3 | 0,945 | 0,987 | 0,22 ms | 10,4 ms |
+| 64 / 4 | 8100 | 0,986 | −0,20 [−0,38; −0,04] | 212 | 3 | 0,937 | 0,984 | 0,25 ms | 91,5 ms |
+| 32 / 4 | 1764 | 0,987 | −0,02 [−0,10; +0,06] | 185 | 3 | 0,945 | 0,986 | 0,11 ms | 11,2 ms |
+| 32 / 8 | 324 | 0,988 | +0,05 [−0,24; +0,40] | 156 | 18 | 0,949 | 0,987 | 0,11 ms | 1,5 ms |
+
+RF (100 ağaç):
+
+| Ölçek / hücre | HOG boyu | Doğruluk | Fark, puan [%95 aralık] | Kaçırılan | Yanlış alarm | 20–25 px levha | HardRain | HOG / aday | Tahmin / 10 aday |
+|---|---|---|---|---|---|---|---|---|---|
+| **64 / 8 (şu anki)** | 1764 | 0,977 | – | 337 | 4 | 0,904 | 0,969 | 0,22 ms | 3,6 ms |
+| 64 / 4 | 8100 | 0,975 | −0,18 [−0,47; +0,09] | 363 | 5 | 0,907 | 0,965 | 0,25 ms | 3,9 ms |
+| 32 / 4 | 1764 | 0,975 | −0,21 [−0,48; +0,02] | 369 | 3 | 0,899 | 0,966 | 0,11 ms | 3,6 ms |
+| 32 / 8 | 324 | 0,978 | +0,05 [−0,26; +0,41] | 323 | 10 | 0,909 | 0,972 | 0,11 ms | 3,4 ms |
+
+**Yorum:**
+- **Hücre 4 kazandırmıyor.** 64 / 4, SVM'de az ama gürültü aralığının dışında daha kötü ve tahmini yaklaşık 9 kat yavaş. Küçük kesitlerde de iyileşme yok: 20–25 px SVM'de düşüyor, RF'de fark çok küçük.
+- **32 / 8 aynı doğrulukta, SVM'de yaklaşık 7 kat hızlı.** Daha az levha kaçırıyor, ama yanlış alarmı daha fazla (SVM 3 → 18, RF 4 → 10; 7.983 negatifte).
+- **32 / 4 bir üstünlük sağlamıyor:** vektör boyu 64 / 8 ile aynı, yalnızca HOG hesabı daha hızlı.
+- **20–25 px bütün ayarlarda en zayıf grup**; HOG parametresi bunu çözmüyor.
+
+**Karar:** `"hog"` **64 / 8 olarak kalsın.** Hat için hız gerekirse 32 / 8 ayrı isimle (`"hog32"`) eklenip uçtan uca ölçülebilir: gerçek hatta "levha değil" adayı çok daha fazla olduğu için yanlış alarm farkı orada daha önemlidir. `"hog"` yerine konmaz, eğitilmiş modeller bozulur.
+
 ---
 
 ## 5. LBP (Local Binary Pattern)
