@@ -53,7 +53,8 @@ for ($i = 0; $i -lt $steps.Count; $i++) {
     "`n===== $head =====" | Out-File -Append -Encoding utf8 $log
 
     $t = [System.Diagnostics.Stopwatch]::StartNew()
-    & $py @($s.Args) 2>&1 | Tee-Object -Append -FilePath $log
+        # Her satırı hem ekrana bas hem de kayda UTF-8 olarak ekle (Tee-Object UTF-16 yazıyordu)
+    & $py @($s.Args) 2>&1 | ForEach-Object { $_; "$_" | Out-File -Append -Encoding utf8 $log }
     if ($LASTEXITCODE -ne 0) {                 # Python hata verdiyse sonraki adımlara GEÇME
         Write-Host "`nHATA: '$($s.Name)' başarısız (çıkış kodu $LASTEXITCODE). Ayrıntı: $log" -ForegroundColor Red
         exit 1

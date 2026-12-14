@@ -49,3 +49,13 @@ karma = _make()
 mser_yarim = _make(**{
     "hiz_30_candidates.mser.full_band.enabled": False,
 })
+buyuk_kutu = _make(**{
+    "filters.dedupe_larger.enabled": True,   # Kaan PR #32: tekrar silmede büyük kutuyu tut (IoU 0.9)
+})
+beyazlik = _make(**{
+    "filters.sign_color.enabled": True,      # Kaan PR #32: 30 grubunda beyaz piksel oranı
+    "filters.sign_color.min_ratio": 0.005,   # Kaan'ın en iyi satırı: beyaz [40, 90], oran 0,005
+})
+ic_ice = _make(**{
+    "filters.containment.enabled": True,     # Kaan PR #32: iç içe kutuda küçüğü at (oran 0,5)
+})
