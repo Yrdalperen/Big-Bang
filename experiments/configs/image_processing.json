@@ -75,7 +75,7 @@
     "cross_group_dedupe": false,
     "position": {"enabled": true, "frame_size": [1280, 720], "horizon_y": 360, "c": 80, "band": [219, 638], "min_ratio": 0.122},
     "dedupe_larger": {"enabled": false, "iou": 0.9},
-    "sign_color": {"enabled": false, "groups": ["hiz_30"], "min_ratio": 0.1, "white": [40, 90]},
+    "sign_color": {"enabled": true, "groups": ["hiz_30"], "min_ratio": 0.005, "white": [40, 90]},
     "containment": {"enabled": false, "ratio": 0.5}
   }
 }
