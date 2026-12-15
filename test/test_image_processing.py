@@ -510,7 +510,7 @@ class TestHybridMser(unittest.TestCase):
 
 
 class TestCandidateReduction(unittest.TestCase):
-    """Aday azaltma anahtarları (h-j): varsayılan kapalı; açıkken ölçülen kural gibi çalışıyor mu?
+    """Aday azaltma anahtarları (h-j): sign_color açık, diğerleri kapalı; açıkken ölçülen kural gibi çalışıyor mu?
     Ölçülen ve val'de kontrol edilen birleşimler: 1) dedupe_larger + sign_color, 2) 1 + containment,
     3) dedupe_larger tek başına. Gerçek karelerde ölçümle birebir aynılık: measure_filters.py verify-options."""
 
@@ -525,11 +525,16 @@ class TestCandidateReduction(unittest.TestCase):
             cfg["filters"][k]["enabled"] = True
         return cfg
 
-    def test_keys_exist_and_disabled(self):
+    def test_keys_exist_and_defaults(self):
+        """Uçtan uca seçim (14 Aralık, val 6 koşul): beyazlık doğruluğu değiştirmeden 6 ms kazandırdı,
+        varsayılan açık (min_ratio 0,005). Büyük kutu ve iç içe kutu levha kaybettirdi, kapalı kalıyor."""
         f = load_config()["filters"]
         for k in ("dedupe_larger", "sign_color", "containment"):
             self.assertIn(k, f)
-            self.assertFalse(f[k]["enabled"])
+        self.assertTrue(f["sign_color"]["enabled"])
+        self.assertEqual(f["sign_color"]["min_ratio"], 0.005)
+        self.assertFalse(f["dedupe_larger"]["enabled"])
+        self.assertFalse(f["containment"]["enabled"])
 
     def test_dedupe_larger_keeps_larger(self):
         # IoU 1600 / 1764 = 0,907 >= 0,9: bugünkü kural ilkini (küçük), yeni kural büyüğü tutar
