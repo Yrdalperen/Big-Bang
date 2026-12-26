@@ -1,100 +1,102 @@
-# BİG BANG: CARLA'da Trafik Levhası Tespiti ve Sınıflandırma
+# Traffic Sign Detection in CARLA 0.9.16 Simulation
 
-CARLA 0.9.16 simülatöründe, **derin öğrenme kullanmadan**, yalnızca klasik görüntü işleme ve makine öğrenmesiyle trafik levhası tespiti ve sınıflandırması.
+**English** | [Türkçe](README.tr.md)
 
-Ostim Teknik Üniversitesi, Yapay Zeka Mühendisliği, Görüntü İşleme ve Makine Öğrenmesi dersi final projesi.
+Traffic sign detection and classification in the CARLA 0.9.16 simulator using only classical image processing and machine learning, **without deep learning**.
 
-## Sınıflar
+Final project for the Image Processing and Machine Learning course, Artificial Intelligence Engineering, Ostim Technical University.
 
-| No | Sınıf | Açıklama |
+## Classes
+
+| ID | Label in code | Meaning |
 |---|---|---|
-| 0 | levha değil | Tespitin bulduğu ama levha olmayan adaylar |
-| 1 | dur | STOP levhası |
-| 2 | yol_ver | Yol ver |
-| 3 | hiz_30 | 30 km/s hız sınırı |
-| 4 | yaya_gecidi | Yaya geçidi |
-| 5 | kasis | Kasis |
+| 0 | levha değil | Not a sign (a candidate that is not a traffic sign) |
+| 1 | dur | Stop |
+| 2 | yol_ver | Yield |
+| 3 | hiz_30 | 30 km/h speed limit |
+| 4 | yaya_gecidi | Pedestrian crossing |
+| 5 | kasis | Speed bump |
 
-Kullanılan haritalar: Town15 ve Town07.
+Maps used: Town15 and Town07.
 
-## Sistem nasıl çalışır?
+## How it works
 
 ```
-Kamera karesi (1280x720)
-  1. Tespit        HSV renk maskeleri, kenar, MSER, gri maske + geometrik filtreler -> aday kutular
-  2. Kapı          Ucuz model (HSV + Random Forest): "levha değil" adaylarının çoğunu eler
-  3. Öznitelik     HOG (1764) + HSV histogramı (32)
-  4. Sınıflandırma Random Forest (300 ağaç), güven eşiği 0,55
-  5. NMS           Aynı levhaya ait üst üste kutuları teke indirir
+Camera frame (1280x720)
+  1. Detection       HSV color masks, edges, MSER, gray mask + geometric filters -> candidate boxes
+  2. Gate            Cheap model (HSV + Random Forest) removes most "not a sign" candidates
+  3. Features        HOG (1764) + HSV histogram (32)
+  4. Classification  Random Forest (300 trees), confidence threshold 0.55
+  5. NMS             Merges overlapping boxes of the same sign
 ```
 
-Kapı adımı, pahalı HOG hesabının yalnızca umut vadeden adaylarda yapılmasını sağlar.
+The gate means the expensive HOG computation runs only on promising candidates.
 
-## Sonuçlar
+## Results
 
-Eşik 0,55 ile, altı hava/blur koşulunun tamamında:
+At a threshold of 0.55, over all six weather/blur conditions:
 
-| Ölçüt | Doğrulama | Test (tek sefer) |
+| Metric | Validation | Test (run once) |
 |---|---|---|
-| F1 | 0,916 | **0,878** |
-| Precision | 0,944 | **0,959** |
-| Recall | 0,890 | **0,809** |
+| F1 | 0.916 | **0.878** |
+| Precision | 0.944 | **0.959** |
+| Recall | 0.890 | **0.809** |
 
-- Ayrım kareye göre değil **levha kimliğine göre** yapıldı: aynı levha hem eğitimde hem testte bulunmaz.
-- Testte eşleşen kutularda sınıflar birbirine karışmadı. Hataların çoğu, yaklaşık 25 px boyutundaki uzak levhaların kaçırılmasıdır.
-- Süre: kare başına ortalama yaklaşık 44 ms (%95: 65 ms). Canlıda 16-19 FPS (geliştirme bilgisayarında).
+- The data is split by **sign identity**, not by frame: no physical sign appears in both training and test.
+- On the test set, no matched box was assigned to the wrong sign class. Most errors are missed distant signs of about 25 px.
+- Speed: about 44 ms per frame on average (95th percentile: 65 ms), 16-19 FPS live on the development machine.
 
-## Kurulum (Windows)
+## Installation (Windows)
 
-Gereksinimler:
+Requirements:
 
-- CARLA 0.9.16 (Town07 ve Town15 haritaları; kurulumunuzda yoksa AdditionalMaps paketi)
-- **Python 3.12** (`carla==0.9.16` paketi için; 3.13 ve üstü çalışmaz)
+- CARLA 0.9.16 with the Town07 and Town15 maps (install the AdditionalMaps package if they are missing)
+- **Python 3.12** (needed for the `carla==0.9.16` package; 3.13 and later do not work)
 
 ```powershell
-git clone https://github.com/Yrdalperen/Big-Bang.git
-cd Big-Bang
+git clone https://github.com/Yrdalperen/Traffic-Sign-Detection-in-CARLA-9.16-Simulation.git
+cd Traffic-Sign-Detection-in-CARLA-9.16-Simulation
 py -3.12 -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-## Veri ve modeller
+## Data and models
 
-Veri seti ve eğitilmiş modeller boyutları nedeniyle depoda **yoktur**.
+The dataset and the trained models are **not** in the repository because of their size.
 
-1. [Google Drive klasöründen](https://drive.google.com/drive/folders/1Dd2YsUB-2eX2xHf8tXrHitZ9wlvSnjKC) `raw.zip` dosyasını indirin (7,9 GB, 282 oturum).
-2. Zip'i `data/raw/` altına açın; her oturum klasörü doğrudan `data/raw/` içinde olmalı.
-3. Modelleri üretin (CARLA gerekmez):
+1. Download `raw.zip` (7.9 GB, 282 sessions) from [Google Drive](https://drive.google.com/drive/folders/1Dd2YsUB-2eX2xHf8tXrHitZ9wlvSnjKC).
+2. Extract it into `data/raw/`; each session folder must be directly inside `data/raw/`.
+3. Build the models (CARLA is not needed):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\experiments\scripts\run_allcond.ps1
 ```
 
-Bu betik sırayla "levha değil" örneklerini üretir, `rf_all` ve `rf_gate_all` modellerini eğitir ve doğrulama kümesinde uçtan uca ölçüm yapar. Modeller `experiments/models/` altına kaydedilir.
+The script generates the "not a sign" samples, trains the `rf_all` and `rf_gate_all` models and runs an end-to-end evaluation on the validation set. Models are saved to `experiments/models/`.
 
-## Canlı çalıştırma
+## Live detection
 
-Önce `CarlaUE4.exe`'yi başlatın, sonra proje kök klasöründe:
+Start `CarlaUE4.exe`, then run this from the project root:
 
 ```powershell
 .\run live --model rf_all --detector src.image_processing.detect:detect --gate rf_gate_all --gate-tau 0.7 --min-conf 0.55 --map Town15 --spawn 169
 ```
 
-- `q`: çıkış, `s`: ekran görüntüsü
-- `--record demo.mp4`: videoyu `experiments/results/live/` altına kaydeder
-- `--weather HardRainNoon`: hava durumunu değiştirir
-- `--traffic 30`: ortama başka araçlar ekler
+- `q`: quit, `s`: screenshot
+- `--record demo.mp4`: saves the video to `experiments/results/live/`
+- `--weather HardRainNoon`: changes the weather
+- `--traffic 30`: adds other vehicles
 
-## Test sonucunu yeniden üretme
+## Reproducing the test result
 
 ```powershell
 .venv\Scripts\python.exe -m src.integration.pipeline --model rf_all --detector src.image_processing.detect:detect --gate rf_gate_all --gate-tau 0.7 --min-conf 0.55 --part test --step 5 --tag test
 ```
 
-Sonuçlar `experiments/results/pipeline/test/summary.json` dosyasına yazılır. Süreler bilgisayara göre değişir.
+Results are written to `experiments/results/pipeline/test/summary.json`. Timings depend on the computer.
 
-## Birim testleri
+## Unit tests
 
 ```powershell
 .venv\Scripts\python.exe -m unittest discover -s test -v
@@ -102,59 +104,61 @@ Sonuçlar `experiments/results/pipeline/test/summary.json` dosyasına yazılır.
 .venv\Scripts\python.exe -m test.test_shape
 ```
 
-## Diğer komutlar
+## Other commands
 
-| Komut | Ne yapar |
+| Command | Description |
 |---|---|
-| `.\run` | Komut listesini gösterir |
-| `.\run map --map Town15` | Harita ve başlangıç noktaları |
-| `.\run weather` | Hava durumu deneme aracı |
-| `.\run signs --all` | Levha envanteri |
-| `.\run collect --help` | Veri toplama |
-| `.\run coverage` | Levha kapsama ölçümü |
-| `.\run crops` | Levha kesitlerini `data/processed/` altına çıkarır |
+| `.\run` | Lists the commands |
+| `.\run map --map Town15` | Map and spawn points |
+| `.\run weather` | Weather testing tool |
+| `.\run signs --all` | Traffic sign inventory |
+| `.\run collect --help` | Data collection |
+| `.\run coverage` | Sign coverage measurement |
+| `.\run crops` | Extracts sign crops into `data/processed/` |
+| `.\run demo` | Cinematic demo video |
 
-## Klasör yapısı
+## Project structure
 
 ```
 src/
-  simulation/          CARLA'dan veri toplama ve otomatik etiketleme
-  image_processing/    Levha adayı tespiti
-  feature_extraction/  HOG, HSV, şekil öznitelikleri
-  machine_learning/    SVM, Random Forest, KNN ve deneyler
-  evaluation/          Precision, recall, F1, eşik analizi
-  integration/         Uçtan uca hat, model eğitimi, canlı tespit
-experiments/           Ayarlar, veri ayrımı ve deney betikleri
-docs/                  Ayrıntılı dokümanlar
-test/                  Birim testleri
+  simulation/          Data collection and automatic labeling in CARLA
+  image_processing/    Sign candidate detection
+  feature_extraction/  HOG, HSV and shape features
+  machine_learning/    SVM, Random Forest, KNN and experiments
+  evaluation/          Precision, recall, F1, threshold analysis
+  integration/         End-to-end pipeline, model training, live detection
+  demo/                Cinematic demo video
+experiments/           Configs, data split and experiment scripts
+docs/                  Detailed documentation
+test/                  Unit tests
 ```
 
-## Sınırlılıklar
+## Limitations
 
-- Uzaktaki küçük levhalar (yaklaşık 25 px) kaçabiliyor; en düşük test recall'u kasis (0,619) ve yaya geçidi (0,758) sınıflarında.
-- Canlıda 30 levhası zaman zaman kareler arasında kopuyor.
-- Veri trafiksiz ortamda toplandı; gece koşulu yok.
-- Sistem yalnızca simülasyon görüntüleriyle eğitildi; gerçek dünya görüntülerinde denenmedi.
+- Small distant signs (about 25 px) can be missed; test recall is lowest for speed bump (0.619) and pedestrian crossing (0.758).
+- In live mode, detection of the 30 sign sometimes drops between frames.
+- The data was collected without traffic and has no night condition.
+- The system was trained only on simulator images and has not been tested on real-world images.
 
-## Ekip
+## Team
 
-| Üye | Sorumluluk |
+| Member | Responsibility |
 |---|---|
-| Alperen Yardımcı (ekip lideri) | Simülasyon, veri, değerlendirme, entegrasyon |
-| Kaan Bekir Aktürk | Görüntü işleme (tespit) |
-| Ada Nazlı Keski | Öznitelik çıkarımı |
-| Ceren Çoban | Makine öğrenmesi (sınıflandırma) |
+| Alperen Yardımcı (team lead) | Simulation, data, evaluation, integration |
+| Kaan Bekir Aktürk | Image processing (detection) |
+| Ada Nazlı Keski | Feature extraction |
+| Ceren Çoban | Machine learning (classification) |
 
-## Dokümantasyon
+## Documentation (in Turkish)
 
-- [Projeye başlangıç](docs/Onboarding.md)
-- [Proje özeti](docs/Project_Overview.md)
-- [Proje yapısı](docs/Project_Structure.md)
-- [Sınıflar](docs/Dataset_Classes.md)
-- [Veri planı](docs/Dataset_Plan.md)
-- [Veri seti kullanımı](docs/Dataset_Kullanim.md)
-- [İşlenmiş veri](docs/Processed_Data.md)
-- [Tespit yöntemleri](docs/Traffic_Sign_Detection_Methods.md)
-- [Aday filtrelerinin gerekçeleri](experiments/configs/image_processing_rationale.md)
-- [Öznitelik yöntemleri](docs/Feature_Extraction_Methods.md)
-- [Sınıflandırma deneyleri](docs/Classification_Experiments.md)
+- [Onboarding](docs/Onboarding.md)
+- [Project overview](docs/Project_Overview.md)
+- [Project structure](docs/Project_Structure.md)
+- [Classes](docs/Dataset_Classes.md)
+- [Dataset plan](docs/Dataset_Plan.md)
+- [Using the dataset](docs/Dataset_Kullanim.md)
+- [Processed data](docs/Processed_Data.md)
+- [Detection methods](docs/Traffic_Sign_Detection_Methods.md)
+- [Rationale for the candidate filters](experiments/configs/image_processing_rationale.md)
+- [Feature extraction methods](docs/Feature_Extraction_Methods.md)
+- [Classification experiments](docs/Classification_Experiments.md)
