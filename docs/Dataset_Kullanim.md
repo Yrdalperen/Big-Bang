@@ -2,7 +2,7 @@
 
 > CARLA 0.9.16 ile üretilmiş trafik levhası veri seti. Derin öğrenme yok: bu veri, klasik görüntü işleme (HSV, kontur, şekil) ve klasik ML (SVM, RF, KNN) adımlarımızın eğitim ve test verisidir.
 
-**İndirme:** Google Drive linki → `(buraya link eklenecek)`
+**İndirme:** [Google Drive – BİG BANG data](https://drive.google.com/drive/folders/1Dd2YsUB-2eX2xHf8tXrHitZ9wlvSnjKC) → `raw.zip` (7,9 GB, 6 setin hepsi, 282 oturum)
 Zip'i açınca `data/raw/` klasörünün içine koyun. Bu klasör `.gitignore`'da, **asla git'e eklemeyin.**
 
 ---
