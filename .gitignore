@@ -11,3 +11,6 @@ experiments/results/detection/
 experiments/results/pipeline/
 experiments/results/negatives/
 experiments/results/live/
+experiments/results/demo/
+experiments/results/journey/
+experiments/results/logs/

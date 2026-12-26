@@ -124,7 +124,8 @@ def score_frame(gt, ignore, preds, thr, min_side):
     return correct, fp_loc + wrong, len(gt) - correct, wrong, pairs, hit
 
 
-def draw(img, preds, gt):
+def draw(img, preds, gt, font_scale=1, thick=1):
+    """font_scale / thick: yazı boyutu ve kalınlığı (demo 1080p'de büyük verir; varsayılan değerlendirme için)."""
     out = img.copy()
     for g in gt:                                     # gerçek levhalar: ince yeşil
         x1, y1, x2, y2 = map(int, g["box"])
@@ -132,11 +133,11 @@ def draw(img, preds, gt):
     for p in preds:                                  # tahminler: kalın, sınıf rengi
         x1, y1, x2, y2 = map(int, p["box"])
         col = COLORS.get(p["cls"], (255, 255, 255))
-        cv2.rectangle(out, (x1, y1), (x2, y2), col, 2)
+        cv2.rectangle(out, (x1, y1), (x2, y2), col, thick + 1)
         text = f"{SINIF_ADLARI[p['cls']]} {p['conf']:.2f}"
         text = text.encode("ascii", "ignore").decode()  # cv2.putText Türkçe harf çizemez
-        cv2.putText(out, text, (x1, max(12, y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1,
-                    cv2.LINE_AA)
+        cv2.putText(out, text, (x1, max(int(24 * font_scale), y1 - 5)), cv2.FONT_HERSHEY_SIMPLEX,
+                    font_scale, col, thick, cv2.LINE_AA)
     return out
 
 
