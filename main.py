@@ -16,6 +16,7 @@ Komutlar:
   coverage Hangi levhalar görüldü, eksikler için hangi noktalardan çekilmeli
   live     CARLA'da canlı tespit ve sınıflandırma (kutular ekranda)
   crops    data/raw oturumlarından levha kesitlerini data/processed'e çıkarır (Faz 3)
+  demo     Sinematik demo videosu (yörünge + hava + tespit)
 
   
 
@@ -36,6 +37,7 @@ COMMANDS = {
     "tojpg":   ("src.simulation.to_jpg",             "PNG oturumlarını JPEG'e çevirir (tek seferlik)"),
     "live":    ("src.integration.live",              "Canlı tespit: CARLA'da hattı çalıştırır, kutuları gösterir"),
     "crops":   ("src.feature_extraction.extract_crops", "Levha kesitlerini çıkarır (Faz 3)"),
+    "demo":    ("src.demo.record_demo",              "Sinematik demo videosu çekimi (Faz 6)"),
 }
 
 
