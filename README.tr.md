@@ -115,7 +115,7 @@ Sonuçlar `experiments/results/pipeline/test/summary.json` dosyasına yazılır.
 | `.\run collect --help` | Veri toplama |
 | `.\run coverage` | Levha kapsama ölçümü |
 | `.\run crops` | Levha kesitlerini `data/processed/` altına çıkarır |
-| `.\run demo` | Sinematik demo videosu |
+| `.\run demo --route experiments/configs/demo_route.json` | Sinematik demo videosu |
 
 ## Klasör yapısı
 

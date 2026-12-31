@@ -115,7 +115,7 @@ Results are written to `experiments/results/pipeline/test/summary.json`. Timings
 | `.\run collect --help` | Data collection |
 | `.\run coverage` | Sign coverage measurement |
 | `.\run crops` | Extracts sign crops into `data/processed/` |
-| `.\run demo` | Cinematic demo video |
+| `.\run demo --route experiments/configs/demo_route.json` | Cinematic demo video |
 
 ## Project structure
 
